@@ -162,14 +162,37 @@ class KalshiClient:
 
     # ---------------------------------------------------------------- trading
     def create_order(self, ticker: str, side: str, count: int, price_cents: int,
-                     client_order_id: str, action: str = "buy") -> dict:
-        """Immediate-or-cancel limit at the touch. No chasing: if the touch moved, the
-        opportunity is gone (spec: 'Do not build ... retry-until-filled')."""
+                     client_order_id: str, action: str = "buy",
+                     time_in_force: str = "immediate_or_cancel") -> dict:
+        """Limit order at the touch, immediate-or-cancel by default. No chasing: if the
+        touch moved, the opportunity is gone (spec: 'Do not build ... retry-until-filled').
+
+        `time_in_force` is only ever overridden by the signer walkthrough, which needs a
+        resting order it can cancel.
+        """
         body = {"ticker": ticker, "action": action, "side": side, "count": int(count),
-                "type": "limit", "time_in_force": "immediate_or_cancel",
+                "type": "limit", "time_in_force": time_in_force,
                 "client_order_id": client_order_id,
                 ("yes_price" if side == "yes" else "no_price"): int(price_cents)}
         return self._request("POST", "/portfolio/orders", body=body)
+
+    def cancel_order(self, order_id: str) -> dict:
+        return self._request("DELETE", f"/portfolio/orders/{order_id}")
+
+    def get_order(self, order_id: str) -> dict:
+        return self._request("GET", f"/portfolio/orders/{order_id}")
+
+    def orders(self, ticker: str | None = None, status: str | None = None,
+               limit: int = 100) -> list[dict]:
+        p = {"limit": limit}
+        if ticker:
+            p["ticker"] = ticker
+        if status:
+            p["status"] = status
+        return self._request("GET", "/portfolio/orders", p).get("orders", [])
+
+    def balance(self) -> dict:
+        return self._request("GET", "/portfolio/balance")
 
     def positions(self, limit: int = 200) -> list[dict]:
         return self._request("GET", "/portfolio/positions",

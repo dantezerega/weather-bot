@@ -5,6 +5,7 @@ numbers the strategy was signed off on -- tests pin it against the research fixt
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from .util import fee
@@ -12,10 +13,24 @@ from .util import fee
 
 @dataclass(frozen=True)
 class Trade:
+    """One settled position.
+
+    `contracts` is floored to a whole number on construction. The research fill model
+    produced fractional sizes (a trade of 51.8 contracts), which is not a thing that can
+    be bought; on small fires the difference is a real haircut, and carrying the fraction
+    into live P&L would be one more way replay and reality diverge for no reason.
+    """
     ticker: str
     contracts: float
     cost_cents: float
     won: bool
+    requested_contracts: float | None = None    # pre-flooring size, for the record
+
+    def __post_init__(self) -> None:
+        whole = float(math.floor(self.contracts))
+        if whole != self.contracts:
+            object.__setattr__(self, "requested_contracts", self.contracts)
+            object.__setattr__(self, "contracts", whole)
 
     @property
     def price(self) -> float:

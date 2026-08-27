@@ -28,10 +28,16 @@ signal:
 risk:
   per_fire_contracts: 500          # PRECOMMIT (PROVISIONAL - consumed-liquidity proxy)
   per_city_day_contracts: 500      # PRECOMMIT
-  per_day_notional_usd: null       # NOT-IN-PRECOMMIT. null = refuse to trade until set.
-  daily_loss_breaker_usd: 250      # NOT-IN-PRECOMMIT. Conservative default chosen by the
-                                   # implementation, flagged for your decision. Realised+unrealised
-                                   # loss over one UTC day; breach => stop for the day.
+  per_day_notional_usd: 1500       # NOT-IN-PRECOMMIT (set 2026-08-27). ~3x the starting
+                                   # config's $500 peak capital: never binds in normal
+                                   # operation, catches a runaway loop firing repeatedly.
+                                   # null here means "refuse to trade in live mode".
+  daily_loss_breaker_usd: 700      # NOT-IN-PRECOMMIT (set 2026-08-27). Two full losses at
+                                   # a 65c entry and cap 500 (~ -$325 each); the backtest's
+                                   # worst single day was -$410. Trips on something
+                                   # unprecedented, not on ordinary variance.
+                                   # Phase 0 feeds it capital committed today, not realised
+                                   # P&L -- nothing ingests settlements yet.
   max_signal_age_s: 120            # NOT-IN-PRECOMMIT. Refuse to send on a stale fire.
   micro_pilot:
     per_fire_contracts: 5          # spec Phase 0.4

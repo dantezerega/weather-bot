@@ -120,6 +120,17 @@ class IEMArchiveFeed:
         rows.sort()
         return rows
 
+    @staticmethod
+    def _chunks(d0: dt.date, d1: dt.date, days: int = 7) -> list[tuple[dt.date, dt.date]]:
+        """Weekly chunks, as the research scripts fetched them: a 60-day 1-minute request
+        is ~3.5MB per station and IEM is happier -- and more cacheable -- in weeks."""
+        out, cur = [], d0
+        while cur < d1:
+            nxt = min(cur + dt.timedelta(days=days), d1)
+            out.append((cur, nxt))
+            cur = nxt
+        return out
+
     # --- Feed interface ------------------------------------------------
     def get_obs(self, station: str, since: dt.datetime) -> list[Obs]:
         since = utc(since)
@@ -128,14 +139,15 @@ class IEMArchiveFeed:
         lag1 = dt.timedelta(seconds=self.high_rate_lag_s)
         lagm = dt.timedelta(seconds=self.metar_lag_s)
         out: list[Obs] = []
-        for t, v in self._one_min_raw(station, d0, d1):
-            if t < since or t + lag1 > end:
-                continue
-            out.append(Obs(station, t, t + lag1, v, "iem_1min", modelled_fetch_time=True))
-        for t, v in self._metar_raw(station, d0, d1):
-            if t < since or t + lagm > end:
-                continue
-            out.append(Obs(station, t, t + lagm, v, "iem_metar", modelled_fetch_time=True))
+        for c0, c1 in self._chunks(d0, d1):
+            for t, v in self._one_min_raw(station, c0, c1):
+                if t < since or t + lag1 > end:
+                    continue
+                out.append(Obs(station, t, t + lag1, v, "iem_1min", modelled_fetch_time=True))
+            for t, v in self._metar_raw(station, c0, c1):
+                if t < since or t + lagm > end:
+                    continue
+                out.append(Obs(station, t, t + lagm, v, "iem_metar", modelled_fetch_time=True))
         out.sort(key=lambda o: (o.valid_time, o.source))
         return out
 

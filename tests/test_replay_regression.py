@@ -180,8 +180,10 @@ def gap_filtered_trades(cap: int, include_sentinel: bool = False) -> list[Trade]
 
 
 @pytest.mark.parametrize("include_sentinel,n,lo,med,hi,net", [
-    (True, 38, 1.45, 43.73, 347.50, 2716.30),    # sep.json reading: "38 trades"
-    (False, 35, 1.45, 46.64, 347.50, 2659.17),   # hcdecide.py reading, shipped default
+    # Sizes are floored to whole contracts, which the research fill model did not do
+    # (it produced trades of 51.8 contracts). Fractional research values in brackets.
+    (True, 38, 1.45, 43.20, 346.86, 2710.97),    # sep.json reading, "38 trades" [2716.30]
+    (False, 35, 1.45, 46.33, 346.86, 2654.28),   # hcdecide.py reading, shipped [2659.17]
 ])
 def test_pnl_matches_research_for_the_starting_config(cfg, include_sentinel, n, lo, med, hi, net):
     """Per-trade P&L of the frozen starting config at the PRECOMMIT cap of 500, in the
@@ -204,6 +206,16 @@ def test_every_entry_cost_inside_the_ceiling(cfg):
         assert 0 < r["cost_c"] < cfg.signal.entry_cost_max_cents
 
 
+def test_contracts_are_whole_numbers():
+    """You cannot buy 0.8 of a contract. The research fill model produced fractional
+    sizes; flooring them is a real haircut on small fires, not a rounding cosmetic."""
+    t = Trade("X", 51.8, 2.0, True)
+    assert t.contracts == 51 and t.requested_contracts == 51.8
+    assert round(t.net, 2) == 49.91
+    assert round(Trade("X", 51.8, 2.0, True).deployed, 4) == round(51 * 0.02, 4)
+    assert Trade("X", 0.6, 40.0, True).contracts == 0        # sub-contract fill is no trade
+
+
 def test_fee_matches_research_formula(research):
     import math
     from wxbot.util import fee
@@ -222,7 +234,8 @@ def test_fee_matches_research_formula(research):
 HAND = [
     # ticker, unfiltered-config fire ts, entry cost c, metar_gap, won, research size, net $
     ("KXHIGHNY-26AUG14-T85", 1786729920, 65.0, -3, False, 500.0, -332.97),
-    ("KXHIGHPHIL-26AUG17-B87.5", 1787001600, 2.0, -2, True, 51.8, 50.68),
+    # 51.8 research contracts floor to 51: +$50.68 becomes +$49.91
+    ("KXHIGHPHIL-26AUG17-B87.5", 1787001600, 2.0, -2, True, 51.8, 49.91),
 ]
 
 

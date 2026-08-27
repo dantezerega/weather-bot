@@ -1,0 +1,34 @@
+{
+ "gap_filter": "on",
+ "start": "2026-08-17",
+ "end": "2026-08-17",
+ "floor": 2000.0,
+ "rows": [
+  {
+   "ticker": "KXHIGHDEN-26AUG17-T92",
+   "series": "KXHIGHDEN",
+   "fire_ts": 1786999440,
+   "cost_c": 31.0,
+   "metar_gap": -4,
+   "won": true,
+   "volume_final": 19928.6,
+   "volume_at_fire": 7178.25,
+   "share_before_fire": 0.3602,
+   "passes_final": true,
+   "passes_at_fire": true
+  },
+  {
+   "ticker": "KXHIGHDEN-26AUG17-B91.5",
+   "series": "KXHIGHDEN",
+   "fire_ts": 1786999440,
+   "cost_c": 32.0,
+   "metar_gap": -4,
+   "won": true,
+   "volume_final": 17736.93,
+   "volume_at_fire": 4498.85,
+   "share_before_fire": 0.2536,
+   "passes_final": true,
+   "passes_at_fire": true
+  }
+ ]
+}

@@ -152,7 +152,51 @@ def test_sleeping_fraction_ignores_fires_the_config_would_not_trade(cfg, store):
     assert weekly_sleeping_fractions(store, T + dt.timedelta(hours=1), 1) == [None]
 
 
-def test_live_mode_refuses_without_a_daily_notional_cap(cfg, store):
-    assert cfg.risk.per_day_notional_usd is None
-    d = RiskLayer(cfg, store, "live").approve(signal(), as_of=T)
+def test_live_mode_refuses_when_the_daily_notional_cap_is_unset(cfg, store):
+    """An unset cap is not an unlimited cap."""
+    unset = dataclasses.replace(cfg, risk=dataclasses.replace(cfg.risk,
+                                                              per_day_notional_usd=None))
+    d = RiskLayer(unset, store, "live").approve(signal(), as_of=T)
     assert not d.approved and "per_day_notional_usd_unset" in d.reasons
+
+
+def test_live_daily_notional_cap_binds(cfg, store):
+    """Isolated from the other two limits, which bind earlier at these settings --
+    see test_loss_breaker_binds_before_the_notional_cap."""
+    assert cfg.risk.per_day_notional_usd == 1500
+    loose = dataclasses.replace(cfg, risk=dataclasses.replace(
+        cfg.risk, daily_loss_breaker_usd=1_000_000, per_city_day_contracts=10_000))
+    r = RiskLayer(loose, store, "live")
+    sig = signal(cost=40.0)
+    sid = store.record_signal(sig, "live", cfg.sha256, None)
+    store.record_intent("prior", sid, sig, 3600, 40.0, "live", cfg.sha256, "seed")  # $1,440
+    d = r.approve(signal(ticker="KXHIGHNY-26AUG20-B82.5", cost=40.0), as_of=T)
+    assert d.approved and d.contracts == 150      # $60 of room left at 40c
+    store.record_intent("prior2", sid, sig, 200, 40.0, "live", cfg.sha256, "seed")
+    d = r.approve(signal(ticker="KXHIGHNY-26AUG20-B84.5", cost=40.0), as_of=T)
+    assert not d.approved and any("notional_cap" in x for x in d.reasons)
+
+
+def test_loss_breaker_binds_before_the_notional_cap(cfg, store):
+    """With the Phase 0 proxy (capital committed today) the $700 breaker always trips
+    before the $1,500 notional cap. They only become independent limits once the breaker
+    is fed realised P&L in Phase 2."""
+    r = RiskLayer(cfg, store, "live")
+    sig = signal(cost=50.0)
+    sid = store.record_signal(sig, "live", cfg.sha256, None)
+    store.record_intent("burn", sid, sig, 1420, 50.0, "live", cfg.sha256, "seed")   # $710
+    d = r.approve(signal(ticker="KXHIGHNY-26AUG20-B88.5", cost=50.0), as_of=T)
+    reasons = " ".join(d.reasons)
+    assert "daily_loss_breaker" in reasons and "notional_cap" not in reasons
+
+
+def test_daily_loss_breaker_stops_the_day(cfg, store):
+    """$700: two full losses at a 65c entry and cap 500. Phase 0 feeds it capital
+    committed today, because settlement ingestion does not exist yet."""
+    assert cfg.risk.daily_loss_breaker_usd == 700
+    r = RiskLayer(cfg, store, "live")
+    sig = signal(cost=65.0)
+    sid = store.record_signal(sig, "live", cfg.sha256, None)
+    store.record_intent("burn", sid, sig, 1100, 65.0, "live", cfg.sha256, "seed")   # $715
+    d = r.approve(signal(ticker="KXHIGHNY-26AUG20-B86.5", cost=65.0), as_of=T)
+    assert not d.approved and any("daily_loss_breaker" in x for x in d.reasons)
