@@ -16,6 +16,7 @@ Enforced:
 from __future__ import annotations
 
 import datetime as dt
+import math
 from dataclasses import dataclass
 
 from .config import Config
@@ -42,6 +43,20 @@ TRADING_MODES = ("micro_pilot", "live")
 despike over hourly METARs -- ten samples is ten hours, not ten minutes -- so it is a
 different rule watching a feed Kalshi already prices. Its fire log tests plumbing and
 carries no information about whether the edge is being competed away."""
+
+
+def binomial_upper_k(n: int, p: float, alpha: float) -> int:
+    """Smallest k with P(X >= k) < alpha under Binomial(n, p).
+
+    Exact, not normal-approximated: at n=100 and p=0.098 the counts are small enough that
+    the approximation moves the threshold, and this number decides whether the bot stops.
+    """
+    cum = 0.0
+    for k in range(n, -1, -1):
+        cum += math.comb(n, k) * p ** k * (1 - p) ** (n - k)
+        if cum >= alpha:
+            return k + 1
+    return 0
 
 
 def day_of_ticker(ticker: str) -> str | None:
@@ -132,6 +147,36 @@ class RiskLayer:
         return r.micro_pilot_total_notional_usd if self.micro else r.per_day_notional_usd
 
     LEVEL_MULTIPLIER = {"full": 1.0, "halved": 0.5, "stopped": 0.0}
+
+    def error_tripwire(self) -> tuple[float, tuple[str, ...]]:
+        """Is the live error rate consistent with the backtest's?
+
+        The loss breaker is daily and the kill switch watches competition; neither notices
+        a model that is simply wrong more often than it was. At cap 50 a 25% error rate
+        bleeds about $8 a fire and would trip nothing for months.
+
+        Thresholds are exact one-sided binomial bounds against the assumed rate, so a stop
+        means "this many errors would happen less than `stop_alpha` of the time if the
+        backtest rate were true", not "this feels like a lot".
+        """
+        e = self.cfg.error_tripwire
+        settled, lost = self.store.error_counts(
+            ("micro_pilot",) if self.micro else ("micro_pilot", "live"))
+        if settled < e.min_settled_fires:
+            return 1.0, (f"error_tripwire_warming_up({lost}/{settled} of "
+                         f"{e.min_settled_fires})",)
+        k_stop = binomial_upper_k(settled, e.assumed_error_rate, e.stop_alpha)
+        k_halve = binomial_upper_k(settled, e.assumed_error_rate, e.halve_alpha)
+        if lost >= k_stop:
+            return 0.0, (f"ERROR_TRIPWIRE_STOP {lost}/{settled} errors "
+                         f"({100 * lost / settled:.1f}%) >= {k_stop}, the {1 - e.stop_alpha:.0%} "
+                         f"bound for a {e.assumed_error_rate:.1%} rate",)
+        if lost >= k_halve:
+            return 0.5, (f"ERROR_TRIPWIRE_HALVE {lost}/{settled} errors "
+                         f"({100 * lost / settled:.1f}%) >= {k_halve}, the "
+                         f"{1 - e.halve_alpha:.0%} bound",)
+        return 1.0, (f"error_rate {lost}/{settled} ({100 * lost / settled:.1f}%) "
+                     f"under the {k_halve}-error halve mark",)
 
     def kill_switch_multiplier(self, as_of: dt.datetime) -> tuple[float, tuple[str, ...]]:
         """Cut fast, restore slow, and hold otherwise.
@@ -240,6 +285,12 @@ class RiskLayer:
         if mult == 0.0:
             refuse.append("kill_switch_stop")
 
+        err_mult, err_why = self.error_tripwire()
+        reasons += list(err_why)
+        if err_mult == 0.0:
+            refuse.append("error_tripwire_stop")
+        mult = min(mult, err_mult)      # the more cautious of the two always wins
+
         # Each daily limit names its own clock. The per-city cap counts in the city's
         # local day (what Kalshi settles on); portfolio limits count in one exchange day.
         city_day = self.cfg.city_day(sig.station, sig.fire_valid_time)
@@ -271,10 +322,17 @@ class RiskLayer:
                 contracts = min(contracts, by_usd)
 
         loss, source = self.realised_day_loss(portfolio_day)
-        reasons.append(f"day_loss=${loss:,.2f} via {source}")
-        if loss >= r.daily_loss_breaker_usd:
-            refuse.append(f"daily_loss_breaker ${loss:,.2f} >= ${r.daily_loss_breaker_usd:,.2f} "
-                          f"({source})")
+        degraded = not source.startswith("exchange")
+        # The fallback reads committed capital, which is a different and much larger
+        # statistic: at cap 50 it reaches $369 on a winning day. Threshold it separately,
+        # or the safe direction becomes a silent size cut that looks like a quiet market.
+        threshold = (r.daily_loss_breaker_degraded_usd if degraded
+                     else r.daily_loss_breaker_usd)
+        reasons.append(f"day_loss=${loss:,.2f} via {source} (threshold ${threshold:,.0f})")
+        if degraded:
+            reasons.append("ALERT: loss breaker degraded to committed capital")
+        if loss >= threshold:
+            refuse.append(f"daily_loss_breaker ${loss:,.2f} >= ${threshold:,.2f} ({source})")
 
         if contracts <= 0 and not refuse:
             refuse.append("size_capped_to_zero")

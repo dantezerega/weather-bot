@@ -118,12 +118,21 @@ class SignalConfig:
 
 
 @dataclass(frozen=True)
+class ErrorTripwireConfig:
+    assumed_error_rate: float
+    min_settled_fires: int
+    halve_alpha: float
+    stop_alpha: float
+
+
+@dataclass(frozen=True)
 class RiskConfig:
     per_fire_contracts: int
     per_city_day_contracts: int
     per_day_notional_usd: float | None
     daily_loss_breaker_usd: float
     max_signal_age_s: int
+    daily_loss_breaker_degraded_usd: float
     micro_pilot_per_fire_contracts: int
     micro_pilot_total_notional_usd: float
 
@@ -147,6 +156,7 @@ class Config:
     signal: SignalConfig
     risk: RiskConfig
     kill_switch: KillSwitchConfig
+    error_tripwire: ErrorTripwireConfig
     cities: dict[str, tuple[str, str]]
 
     # --- convenience passthroughs (kept raw so nothing silently defaults) ---
@@ -215,6 +225,7 @@ def load(path: str = "config.yaml") -> Config:
                                   else float(r["per_day_notional_usd"])),
             daily_loss_breaker_usd=float(r["daily_loss_breaker_usd"]),
             max_signal_age_s=int(r["max_signal_age_s"]),
+            daily_loss_breaker_degraded_usd=float(r["daily_loss_breaker_degraded_usd"]),
             micro_pilot_per_fire_contracts=int(mp["per_fire_contracts"]),
             micro_pilot_total_notional_usd=float(mp["total_notional_usd"]),
         ),
@@ -226,6 +237,12 @@ def load(path: str = "config.yaml") -> Config:
                                                 k["consecutive_weeks"])),
             baseline_weekly=tuple(float(x) for x in k["baseline_weekly"]),
             week_anchor=dt.date.fromisoformat(str(b["kill_switch_week_anchor"])),
+        ),
+        error_tripwire=ErrorTripwireConfig(
+            assumed_error_rate=float(raw["error_tripwire"]["assumed_error_rate"]),
+            min_settled_fires=int(raw["error_tripwire"]["min_settled_fires"]),
+            halve_alpha=float(raw["error_tripwire"]["halve_alpha"]),
+            stop_alpha=float(raw["error_tripwire"]["stop_alpha"]),
         ),
         cities={series: (v[0], v[1]) for series, v in raw["cities"].items()},
     )
@@ -268,6 +285,15 @@ def validate(cfg: Config) -> None:
             f"daily_loss_breaker_usd {r.daily_loss_breaker_usd} would trip on two ordinary "
             f"losses at per_fire_contracts={r.per_fire_contracts} (~${two_full_losses:,.0f}). "
             f"A circuit breaker calibrated to ordinary variance is a stop button.")
+    e = cfg.error_tripwire
+    if not (0 < e.assumed_error_rate < 1):
+        raise ValueError("error_tripwire.assumed_error_rate must be inside (0,1)")
+    if not (0 < e.stop_alpha <= e.halve_alpha < 1):
+        raise ValueError("error_tripwire alphas must satisfy 0 < stop <= halve < 1")
+    if r.daily_loss_breaker_degraded_usd < r.daily_loss_breaker_usd:
+        raise ValueError(
+            "daily_loss_breaker_degraded_usd must be at least the realised-P&L threshold: "
+            "the fallback reads committed capital, which is a larger number for the same day")
     if r.per_day_notional_usd is not None and r.per_day_notional_usd < r.daily_loss_breaker_usd:
         raise ValueError(
             f"per_day_notional_usd {r.per_day_notional_usd} is below daily_loss_breaker_usd "

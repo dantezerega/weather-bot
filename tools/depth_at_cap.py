@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import sys
 
@@ -30,6 +31,19 @@ from wxbot import config as cfgmod                                  # noqa: E402
 from wxbot import replay                                            # noqa: E402
 from adverse_selection import (MIN_DAYS, MIN_FIRES, load_books,     # noqa: E402
                                offer_levels, resting_at_or_better)
+
+
+def fisher_exact(a: int, b: int, c: int, d: int) -> float:
+    """Two-sided Fisher exact p for the 2x2 table [[a,b],[c,d]]. Stdlib only."""
+    n = a + b + c + d
+    if n == 0:
+        return float("nan")
+    def prob(x):
+        return (math.comb(a + b, x) * math.comb(c + d, a + c - x)) / math.comb(n, a + c)
+    lo = max(0, a + c - (c + d))
+    hi = min(a + b, a + c)
+    observed = prob(a)
+    return min(1.0, sum(prob(x) for x in range(lo, hi + 1) if prob(x) <= observed + 1e-12))
 
 
 def main() -> int:
@@ -51,7 +65,7 @@ def main() -> int:
 
     start = (dt.datetime.now(dt.UTC) - dt.timedelta(days=a.days)).date()
     end = dt.datetime.now(dt.UTC).date()
-    fires = [s for s, _m in replay.replay_range(cfg, start, end, require_settled=False)
+    fires = [(s, m) for s, m in replay.replay_range(cfg, start, end, require_settled=False)
              if s.tradeable]
     print(f"tradeable fires in window: {len(fires)}")
     if len(fires) < MIN_FIRES and not a.force:
@@ -59,13 +73,15 @@ def main() -> int:
         return 1
 
     rows = []
-    for sig in fires:
+    for sig, market in fires:
         snaps = [s for s in books.get(sig.ticker, []) if s[0] <= int(sig.fire_valid_time.timestamp())]
         if not snaps:
             continue
         t, yes_levels, no_levels = snaps[-1]
         levels = offer_levels(yes_levels, no_levels, sig.side)
-        rows.append({"ticker": sig.ticker, "cost_c": sig.entry_cost_cents,
+        won = (None if market.get("result") not in ("yes", "no")
+               else (market["result"] == "yes") == (sig.side == "yes"))
+        rows.append({"ticker": sig.ticker, "cost_c": sig.entry_cost_cents, "won": won,
                      "resting": resting_at_or_better(levels, sig.entry_cost_cents),
                      "book_age_s": int(sig.fire_valid_time.timestamp()) - t})
     if not rows:
@@ -91,6 +107,35 @@ def main() -> int:
     print("\nRead this against the print proxy, which said 50 was available on 76% of fires")
     print("and 500 on 39%. The proxy is a floor: resting depth should be at least as good.")
     print("If it is materially worse, the proxy was measuring the reprice, not liquidity.")
+
+    # ---------------------------------------------------------------- pre-registered
+    # Registered 2026-08-27, BEFORE the data exists, so it is asked once rather than found
+    # by scanning. On the print proxy the 96 thinnest fires contained zero losers against 43
+    # in the other 304 -- which is what the 27x adverse-selection finding predicts at the
+    # fire level: size shows up when you are wrong. But the proxy counts trades between the
+    # fire and the reprice, so "thin" partly means "repriced fast", which makes it circular.
+    # Resting depth at the fire minute is not circular. If the asymmetry survives here, it
+    # is a fire-time-observable filter with a mechanism behind it -- everything the gap
+    # filter was not. One question, one cut, stated in advance:
+    #
+    #   Split fires at the median resting depth. Is the error rate in the deep half higher
+    #   than in the thin half? Report both rates, the counts, and a two-sided Fisher exact
+    #   p. No other cut, no other threshold, no search over cutpoints.
+    settled = [r for r in rows if r.get("won") is not None]
+    if settled:
+        med = sorted(r["resting"] for r in settled)[len(settled) // 2]
+        thin = [r for r in settled if r["resting"] <= med]
+        deep = [r for r in settled if r["resting"] > med]
+        def rate(sub):
+            bad = sum(1 for r in sub if not r["won"])
+            return bad, len(sub), (100 * bad / len(sub) if sub else float("nan"))
+        tb, tn, tr = rate(thin)
+        db, dn, dr = rate(deep)
+        print(f"\nPRE-REGISTERED: does resting depth predict loss? (median split at {med:.0f})")
+        print(f"  thin half: {tb}/{tn} errors ({tr:.1f}%)")
+        print(f"  deep half: {db}/{dn} errors ({dr:.1f}%)")
+        print(f"  Fisher exact (two-sided): p = {fisher_exact(tb, tn - tb, db, dn - db):.4f}")
+        print("  On the print proxy this asymmetry was 0/96 thin vs 43/304 deep.")
 
     out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "depth_at_cap.json")
     with open(out, "w") as f:

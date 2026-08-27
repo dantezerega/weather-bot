@@ -214,7 +214,9 @@ def test_live_daily_notional_cap_binds(cfg, store):
     see test_loss_breaker_binds_before_the_notional_cap."""
     assert cfg.risk.per_day_notional_usd == 1500
     loose = dataclasses.replace(cfg, risk=dataclasses.replace(
-        cfg.risk, daily_loss_breaker_usd=1_000_000, per_city_day_contracts=10_000,
+        cfg.risk, daily_loss_breaker_usd=1_000_000,
+        daily_loss_breaker_degraded_usd=1_000_000,      # no client here: the degraded
+        per_city_day_contracts=10_000,                   # threshold is the one in play
         per_fire_contracts=500))
     r = RiskLayer(loose, store, "live")
     sig = signal(cost=40.0)
@@ -436,3 +438,95 @@ def test_breaker_degrades_loudly_when_the_exchange_is_unreachable(cfg, store):
     assert source.startswith("committed_capital(exchange unreachable")
     d = r.approve(signal(), as_of=T)
     assert any("committed_capital" in x for x in d.reasons)
+
+
+# ------------------------------------------------------------------ error tripwire
+
+def settle(store, cfg, ticker, pnl, mode="live", contracts=50, fire=T):
+    sig = signal(ticker=ticker, fire=fire)
+    sid = store.record_signal(sig, mode, cfg.sha256, None)
+    coid = f"c-{ticker}"
+    intent(store, cfg, coid, sid, sig, contracts, 40.0, mode)
+    store.update_order(coid, status="filled", filled_contracts=contracts)
+    store.record_settlement(ticker, pnl)
+
+
+def seed_errors(store, cfg, settled, lost):
+    """Spread across days so the per-day and per-city-day caps do not absorb the seed --
+    this is a test about error counts, not about capacity."""
+    for i in range(settled):
+        settle(store, cfg, f"KXHIGHNY-26AUG{(i % 28) + 1:02d}-B{i}",
+               -30.0 if i < lost else +20.0, fire=T - dt.timedelta(days=i))
+
+
+def test_binomial_thresholds_are_exact():
+    from wxbot.risk import binomial_upper_k
+    import math
+    n, p = 100, 0.098
+    k = binomial_upper_k(n, p, 0.05)
+    assert k == 16
+    tail = sum(math.comb(n, j) * p ** j * (1 - p) ** (n - j) for j in range(k, n + 1))
+    assert tail < 0.05
+    tail_below = sum(math.comb(n, j) * p ** j * (1 - p) ** (n - j) for j in range(k - 1, n + 1))
+    assert tail_below >= 0.05                    # k really is the smallest such threshold
+
+
+def test_tripwire_is_silent_before_the_minimum_sample(cfg, store):
+    seed_errors(store, cfg, settled=40, lost=20)          # 50% errors, but only 40 fires
+    mult, why = RiskLayer(cfg, store, "live").error_tripwire()
+    assert mult == 1.0 and any("warming_up" in w for w in why)
+
+
+def test_tripwire_passes_a_normal_error_rate(cfg, store):
+    seed_errors(store, cfg, settled=100, lost=10)         # 10%, against an assumed 9.8%
+    mult, why = RiskLayer(cfg, store, "live").error_tripwire()
+    assert mult == 1.0 and any("under the" in w for w in why)
+
+
+def test_tripwire_halves_then_stops(cfg, store):
+    seed_errors(store, cfg, settled=100, lost=13)         # the 80% bound
+    mult, why = RiskLayer(cfg, store, "live").error_tripwire()
+    assert mult == 0.5 and any("ERROR_TRIPWIRE_HALVE" in w for w in why)
+
+    store.db.execute("DELETE FROM orders")
+    store.db.execute("DELETE FROM signals")
+    seed_errors(store, cfg, settled=100, lost=16)         # the 95% bound
+    mult, why = RiskLayer(cfg, store, "live").error_tripwire()
+    assert mult == 0.0 and any("ERROR_TRIPWIRE_STOP" in w for w in why)
+
+
+def test_tripwire_stop_refuses_the_order(cfg, store):
+    seed_errors(store, cfg, settled=100, lost=20)
+    d = RiskLayer(cfg, store, "live", client=PnlClient({})).approve(signal(), as_of=T)
+    assert not d.approved and "error_tripwire_stop" in d.reasons
+
+
+def test_the_more_cautious_of_the_two_tripwires_wins(cfg, store):
+    """A halve from errors and a full-size kill switch must still halve."""
+    seed_errors(store, cfg, settled=100, lost=13)
+    d = RiskLayer(cfg, store, "live", client=PnlClient({})).approve(signal(), as_of=T)
+    assert d.approved and d.size_multiplier == 0.5
+    assert d.contracts == cfg.risk.per_fire_contracts // 2
+
+
+def test_one_market_counts_once_however_many_orders(cfg, store):
+    """Two fills in the same market are one fire for the error rate."""
+    settle(store, cfg, "KXHIGHNY-26AUG20-B80.5", -30.0)
+    sig = signal(ticker="KXHIGHNY-26AUG20-B80.5")
+    sid = store.record_signal(sig, "live", cfg.sha256, None)
+    intent(store, cfg, "second", sid, sig, 10, 40.0, "live")
+    store.update_order("second", status="filled", filled_contracts=10)
+    store.record_settlement("KXHIGHNY-26AUG20-B80.5", -30.0)
+    assert store.error_counts() == (1, 1)
+
+
+def test_degraded_breaker_uses_its_own_threshold(cfg, store):
+    """The fallback reads committed capital, which is a bigger number for the same day."""
+    assert cfg.risk.daily_loss_breaker_degraded_usd == 600
+    r = RiskLayer(cfg, store, "live", client=PnlClient({}, fail=True))
+    sig = signal(cost=65.0)
+    sid = store.record_signal(sig, "live", cfg.sha256, None)
+    intent(store, cfg, "heavy", sid, sig, 450, 65.0, "live")     # $292 committed
+    d = r.approve(signal(ticker="KXHIGHNY-26AUG20-B88.5", cost=65.0), as_of=T)
+    assert d.approved                                            # would have refused at $200
+    assert any("ALERT: loss breaker degraded" in x for x in d.reasons)

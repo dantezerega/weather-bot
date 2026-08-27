@@ -57,7 +57,10 @@ CREATE TABLE IF NOT EXISTS orders (
   -- waiting for a Denver evening.
   city_day TEXT NOT NULL DEFAULT '', portfolio_day TEXT NOT NULL DEFAULT '',
   order_sent_time TEXT, ack_time TEXT, fill_time TEXT,
-  rationale TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  rationale TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  -- Written when the exchange reports a settled outcome for this market. The error
+  -- tripwire counts these, so they have to survive a restart.
+  realized_pnl_usd REAL, settled_at TEXT
 );
 CREATE TABLE IF NOT EXISTS kill_switch_state (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -125,6 +128,10 @@ class Store:
         for col in ("city_day", "portfolio_day"):
             if col not in have:
                 self.db.execute(f"ALTER TABLE orders ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+        if "realized_pnl_usd" not in have:
+            self.db.execute("ALTER TABLE orders ADD COLUMN realized_pnl_usd REAL")
+        if "settled_at" not in have:
+            self.db.execute("ALTER TABLE orders ADD COLUMN settled_at TEXT")
 
     # ---------------------------------------------------------------- writes
     def record_signal(self, sig: Signal, mode: str, config_sha: str,
@@ -205,6 +212,30 @@ class Store:
              "WHERE station=? AND city_day=? AND status!='rejected' "
              f"AND mode IN ({','.join('?' * len(modes))})")
         return int(self.db.execute(q, (station, city_day, *modes)).fetchone()["c"])
+
+    # ------------------------------------------------------------ settlements
+    def record_settlement(self, ticker: str, realized_pnl_usd: float,
+                          modes: tuple[str, ...] = ("micro_pilot", "live")) -> int:
+        """Attach a settled outcome to every filled order in this market."""
+        cur = self.db.execute(
+            "UPDATE orders SET realized_pnl_usd=?, settled_at=?, updated_at=? "
+            "WHERE ticker=? AND settled_at IS NULL AND COALESCE(filled_contracts,0) > 0 "
+            f"AND mode IN ({','.join('?' * len(modes))})",
+            (realized_pnl_usd, now_utc().isoformat(), now_utc().isoformat(), ticker, *modes))
+        return cur.rowcount
+
+    def error_counts(self, modes: tuple[str, ...] = ("micro_pilot", "live")) -> tuple[int, int]:
+        """(settled fires, of which lost). One market is one fire, however many orders."""
+        rows = self.db.execute(
+            "SELECT ticker, MIN(realized_pnl_usd) pnl FROM orders "
+            "WHERE settled_at IS NOT NULL "
+            f"AND mode IN ({','.join('?' * len(modes))}) GROUP BY ticker", modes)
+        settled = lost = 0
+        for r in rows:
+            settled += 1
+            if (r["pnl"] or 0) < 0:
+                lost += 1
+        return settled, lost
 
     # ------------------------------------------------------------ execution drill
     def drill_seen(self, coid: str) -> bool:

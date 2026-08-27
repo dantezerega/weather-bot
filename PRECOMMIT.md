@@ -278,3 +278,65 @@ That is a floor, not the book. `tools/depth_at_cap.py` asks booklog directly -- 
 minute, was the cap resting at our price -- and refuses to answer on under two weeks of
 data. It is the same gate as the adverse-selection question and it is the more important
 one: if 50 was not there, the strategy does not work at any size.
+
+## A11. The Synoptic budget, re-derived against the config actually being run  (2026-08-27)
+
+The $1,500/quarter feed budget above was justified as "4% of the unfiltered rule's ~$39k
+per quarter at cap=500". The pilot runs cap 50. Same error class as A9 and A10 -- a number
+calibrated against a configuration no longer in force -- and it sits under the largest
+decision in this file.
+
+Regenerated quarterly economics (`tools/economics.py`, 58-day sample scaled x1.57):
+
+| configuration | net / quarter | peak capital | $1,500/quarter is |
+|---|---|---|---|
+| gap-filtered, cap 500 (the old starting config) | $3,585 | $450 | **41.8%** |
+| unfiltered, cap 25 | $4,373 | $191 | 34.3% |
+| **unfiltered, cap 50 (the pilot)** | **$7,990** | **$369** | **18.8%** |
+| unfiltered, cap 100 | $13,893 | $724 | 10.8% |
+| unfiltered, cap 500 (the scale target) | $38,509 | $2,299 | 3.9% |
+
+The original 4% figure was right about cap 500 and it is the only row where it is right.
+At the pilot's own cap the feed is **19% of gross P&L before the VPS and before any of the
+operator's time** -- and every net figure in the table still rests on the consumed-liquidity
+proxy (A6, A10), which booklog is about to replace.
+
+**The decision rule, written now so it is not made under deadline pressure:**
+
+> Buy the feed if its cost is **at or under 10% of the honest quarterly net at the largest
+> cap the depth data supports**. Otherwise do not buy it at the asking price: negotiate,
+> pursue the free paths (NOAAPort/Unidata IDD via a relay, or asking IEM how they ingest
+> theirs), or accept that this is a sub-$10k/quarter business and write it up.
+
+Applied to the table: cap 500 (3.9%) and cap 100 (10.8%, borderline) clear it; cap 50
+(18.8%) and below do not. So **the depth answer decides the money**, which is the right
+dependency and the right order -- booklog lands around 2026-09-08, the deadline is
+2026-09-25, and `tools/depth_at_cap.py` reports which cap the book actually supports.
+
+Nothing here changes the deadline. If no source is confirmed under budget by 2026-09-25,
+the original commitment stands: this becomes a research artifact, not a bot.
+
+## A12. A tripwire for the failure the pilot exists to find  (2026-08-27)
+
+There was no tripwire on error rate. The loss breaker is daily and the sleeping-mode switch
+watches competition; neither notices a model that is simply wrong more often than the
+backtest was. At cap 50 the worst observed day is -$41 against a $200 breaker, so a live
+error rate of 25% against an assumed 9.8% would bleed for months and trip nothing.
+
+Pre-committed now, before there is money on it. Thresholds are exact one-sided binomial
+bounds against the assumed rate (`tools/error_tripwire.py`, enforced in the order layer):
+
+| settled fires | expected errors | halve at | stop at | stop rate |
+|---|---|---|---|---|
+| 50 | 4.9 | 8 | 10 | 20.0% |
+| **100** (first verdict) | **9.8** | **13** | **16** | **16.0%** |
+| 200 | 19.6 | 24 | 28 | 14.0% |
+| 400 | 39.2 | 45 | 50 | 12.5% |
+
+P(false stop at n=100 | the assumed rate is true) = 3.4%. No verdict before 100 settled
+fires; one market is one fire however many orders filled in it. Settled outcomes come from
+the exchange's own realised P&L, synced every sweep, so the tripwire counts something
+durable rather than something inferred.
+
+This is the instrument that makes the A8 supersession worth anything: a config with 43
+observable errors is only better than one with 0 if something is actually watching them.

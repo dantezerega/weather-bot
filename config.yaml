@@ -57,6 +57,13 @@ risk:
                                    # realised loss is $41, so $200 against the proxy would
                                    # have halted 18 of 59 days with nothing wrong.
   max_signal_age_s: 120            # NOT-IN-PRECOMMIT. Refuse to send on a stale fire.
+  daily_loss_breaker_degraded_usd: 600   # NOT-IN-PRECOMMIT (set 2026-08-27). The threshold
+                                   # used ONLY when the exchange is unreachable and the
+                                   # breaker falls back to committed capital. Derived from
+                                   # the committed-capital distribution at cap 50 (median
+                                   # $148/day, max $369): above anything the backtest ever
+                                   # committed, so the fallback cannot quietly halve size
+                                   # on an ordinary heavy day. Every use of it alerts.
   micro_pilot:
     per_fire_contracts: 5          # spec Phase 0.4
     total_notional_usd: 250        # spec Phase 0.4 -- a TOTAL cap, not daily. At 5
@@ -95,6 +102,20 @@ boundaries:
   kill_switch_week_anchor: "2026-06-27"  # weeks are 7-day blocks from here, matching the
                                    # recovered baseline definition -- not trailing windows
                                    # from whenever the bot happens to look.
+
+error_tripwire:
+  # The pilot exists to find out whether the model is wrong. Neither the loss breaker
+  # (daily) nor the sleeping-mode switch (competition) catches a live error rate that is
+  # simply higher than the backtest's -- at cap 50 the worst day is -$41 against a $200
+  # breaker, so 25% errors instead of 9.8% would bleed for months and trip nothing.
+  # Thresholds are exact one-sided binomial bounds against the assumed rate, computed by
+  # tools/error_tripwire.py and pinned here so they are set before there is money on them.
+  assumed_error_rate: 0.098        # unfiltered rule, regenerated fire set (43/440)
+  min_settled_fires: 100           # no verdict before this many settled trades
+  halve_alpha: 0.20                # halve size at the 80% one-sided bound
+  stop_alpha: 0.05                 # stop at the 95% one-sided bound
+  # For reference at the decision point (n=100): expected 9.8 errors, halve at 13, stop at
+  # 16 (=16.0% observed). P(false stop | true rate) = 3.4%.
 
 kill_switch:
   # PRECOMMIT "Kill switch". Fraction of rule fires where entry cost < 85c at fire time.

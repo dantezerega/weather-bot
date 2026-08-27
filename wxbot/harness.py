@@ -158,10 +158,38 @@ class Harness:
                 out.append(ticker)
         return out
 
+    def sync_settlements(self) -> int:
+        """Attach settled outcomes from the exchange to the journal.
+
+        The error tripwire counts settled fires, so somebody has to write them down. Kalshi
+        reports realised P&L per market on the positions endpoint; a non-zero value means
+        that market is done with us. Cheap, once a sweep, and it is what makes the tripwire
+        a live instrument rather than a config block.
+        """
+        if not self.client.can_trade:
+            return 0
+        try:
+            positions = self.client.positions()
+        except (KalshiError, OSError) as e:
+            self.log.note(f"settlement sync failed: {e}")
+            return 0
+        n = 0
+        for p in positions:
+            raw = p.get("realized_pnl_dollars")
+            pnl = float(raw) if raw is not None else float(p.get("realized_pnl") or 0) / 100.0
+            if pnl:
+                n += self.store.record_settlement(p["ticker"], pnl)
+        if n:
+            settled, lost = self.store.error_counts()
+            self.log.note(f"settled {n} order(s); error record now {lost}/{settled}",
+                          settled=settled, lost=lost)
+        return n
+
     def poll_once(self) -> list[Signal]:
         if not self._markets or time.time() - self._markets_at > 3600:
             self.refresh_markets()
         self.backfill()
+        self.sync_settlements()
         self.poll_obs()
         as_of = now_utc()
         windows = {sta: self.window(sta, as_of) for sta in self.stations}

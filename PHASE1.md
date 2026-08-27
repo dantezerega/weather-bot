@@ -147,6 +147,29 @@ The cap-50 depth assumption is the new load-bearing one. The cap binds on 76% of
 quarters of them. `tools/depth_at_cap.py` puts that question to booklog directly and
 refuses to answer on under two weeks.
 
+## Error-rate tripwire
+
+The failure the pilot exists to find had nothing watching for it. Pre-committed before any
+money: exact one-sided binomial bounds against the assumed 9.8% rate, enforced in the order
+layer alongside the kill switch, with the more cautious of the two always winning. No
+verdict before 100 settled fires; at 100, halve at 13 errors and stop at 16 (16.0%
+observed, P(false stop) = 3.4%). Settled outcomes are synced from the exchange's own
+realised P&L every sweep, so one market counts once however many orders filled in it.
+`tools/error_tripwire.py` prints the table and where the live record stands against it.
+
+The degraded loss-breaker path got its own threshold ($600, above anything the backtest
+ever committed in a day at cap 50) because it reads committed capital rather than realised
+loss -- the same statistic mismatch A10 fixed, which the fallback had quietly reinherited.
+Every use of the degraded path alerts.
+
+## The Synoptic budget now depends on the depth answer
+
+$1,500/quarter was 4% of the unfiltered rule at cap 500. At the pilot's cap it is **18.8%**
+of quarterly net, before the VPS and before any of the operator's time. The decision rule is
+written down in PRECOMMIT A11 -- buy at or under 10% of the honest quarterly net at the
+largest cap the depth data supports -- so booklog (≈Sept 8) decides the money before the
+deadline (Sept 25), rather than the deadline deciding it.
+
 ## Queued, blocked on wall-clock
 
 - `tools/adverse_selection.py` — re-asks "losers offered 27x more size than winners"
