@@ -15,11 +15,11 @@ T = dt.datetime(2026, 8, 20, 18, 0, tzinfo=dt.UTC)
 
 
 def signal(ticker="KXHIGHNY-26AUG20-B80.5", cost=40.0, tradeable=True, station="NYC",
-           fire=T, sleeping=True, blocked=()):
+           fire=T, sleeping=True, blocked=(), metar_gap=-5):
     return Signal(ticker=ticker, series="KXHIGHNY", station=station, side="no", target=0.0,
                   entry_cost_cents=cost, threshold=81, confirmed_floor=82.0,
                   fire_valid_time=fire, fire_fetch_time=fire, signal_time=fire,
-                  market_quote_time=fire, metar_gap=-5, tradeable=tradeable,
+                  market_quote_time=fire, metar_gap=metar_gap, tradeable=tradeable,
                   blocked_by=tuple(blocked), sleeping=sleeping)
 
 
@@ -111,7 +111,7 @@ def test_kill_switch_halves_then_stops(cfg, store):
                 signal(ticker=f"TK-{week}-{i}", fire=t, sleeping=cheap,
                        cost=40.0 if cheap else 92.0, tradeable=cheap,
                        blocked=() if cheap else ("entry_cost_92c_>=_85c",)),
-                "micro_pilot", cfg.sha256, None)
+                "micro_pilot", cfg.sha256, None)          # all clear the volume floor
 
     seed(0, 100, 22)
     seed(1, 100, 23)
@@ -154,16 +154,34 @@ def test_paper_fires_never_reach_the_kill_switch(cfg, store):
                                      modes=("paper",)) == [pytest.approx(0.0)]
 
 
-def test_sleeping_fraction_ignores_fires_the_config_would_not_trade(cfg, store):
-    """A fire on an illiquid market, or one the gap filter rejected, says nothing about
-    whether the edge is being competed away -- and in paper mode there are many."""
+def test_sleeping_fraction_ignores_fires_below_the_volume_floor(cfg, store):
+    """An illiquid market the config would never trade is not evidence about competition."""
     for i in range(20):
         store.record_signal(signal(ticker=f"Y-{i}", fire=T - dt.timedelta(minutes=i),
                                    sleeping=False, cost=100.0, tradeable=False,
                                    blocked=("entry_cost_100c_>=_85c", "volume_800_<=_2000")),
-                            "paper", cfg.sha256, None)
-    assert weekly_sleeping_fractions(store, T + dt.timedelta(hours=1), 1,
-                                     modes=("paper",)) == [None]
+                            "live", cfg.sha256, None)
+    assert weekly_sleeping_fractions(store, T + dt.timedelta(hours=1), 1) == [None]
+
+
+def test_gap_filtered_fires_stay_in_the_kill_switch_denominator(cfg, store):
+    """The published baseline was computed over volume-passing fires with the gap filter
+    OFF. Counting only the fires this config trades reads ~22% on the same sample and
+    would trip the switch on the definition, not on the edge."""
+    for i in range(10):                       # traded fires: cheap, gap passes
+        store.record_signal(signal(ticker=f"T-{i}", fire=T - dt.timedelta(minutes=i),
+                                   sleeping=True, cost=40.0, tradeable=True),
+                            "live", cfg.sha256, None)
+    for i in range(30):                       # gap-filtered-out fires, still liquid
+        cheap = i < 5
+        store.record_signal(
+            signal(ticker=f"G-{i}", fire=T - dt.timedelta(minutes=100 + i),
+                   sleeping=cheap, cost=40.0 if cheap else 95.0, tradeable=False,
+                   metar_gap=-1, blocked=("metar_gap_-1_>_-4",) if cheap
+                                 else ("entry_cost_95c_>=_85c", "metar_gap_-1_>_-4")),
+            "live", cfg.sha256, None)
+    fr = weekly_sleeping_fractions(store, T + dt.timedelta(hours=1), 1)
+    assert fr[0] == pytest.approx(15 / 40)    # not 10/10: the gap-filtered fires count
 
 
 def test_live_mode_refuses_when_the_daily_notional_cap_is_unset(cfg, store):

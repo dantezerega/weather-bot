@@ -45,6 +45,11 @@ risk:
 
 kill_switch:
   # PRECOMMIT "Kill switch". Fraction of rule fires where entry cost < 85c at fire time.
+  # Denominator: every fire that cleared the volume floor, gap filter IGNORED. Recovered
+  # by tools/sleeping_baseline.py, which reproduces 7 of the 9 published weekly figures
+  # exactly under that definition and nothing close under any gap-filtered one. Measuring
+  # it over the gap-filtered config's own fires instead reads ~22% on the backtest sample
+  # and would trip this switch within weeks with the edge intact.
   halve_size_below: 0.24
   stop_trading_below: 0.20
   consecutive_weeks: 2

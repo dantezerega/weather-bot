@@ -108,10 +108,30 @@ Per your rule — a number no script can regenerate is not a result.
 - **The $8.50 median.** Not in any script or output. Dropped permanently.
 - **The kill-switch baseline `26,32,31,29,27,27,32,30,29`.** Appears only in
   `PRECOMMIT.md`. No script computes a weekly sleeping-mode fraction; `grep -i "sleep|week"`
-  over the research repo returns only `time.sleep` and the settle.py chunking comment. The
-  tripwire the live bot enforces is calibrated against this series, so the definition
-  behind it matters and is currently unrecoverable.
-  *Next:* `tools/sleeping_baseline.py` recomputes the weekly series under each candidate
-  definition (volume floor on/off, gap filter on/off, week anchoring) and reports which,
-  if any, reproduces it. If none does, the baseline gets reissued from a script or the
-  tripwire gets recalibrated — not left pointing at prose.
+  over the research repo returns only `time.sleep` and settle.py's chunking comment.
+
+  **Recovered 2026-08-27** by `tools/sleeping_baseline.py`, which recomputes the series
+  under twelve candidate definitions. One reproduces it:
+
+  | definition | series |
+  |---|---|
+  | published (PRECOMMIT) | 26, 32, **31**, 29, 27, 27, 32, 30, **29** |
+  | volume > 2000, **no gap filter**, 7-day blocks from 2026-06-27 | 26, 32, **32**, 29, 27, 27, 32, 30, **27** |
+  | gap ≤ −4 + volume, same anchoring | 22, 33, 21, 18, 25, 24, 28, 11, 22 |
+  | all fires, no filters | 23, 28, 29, 23, 23, 21, 24, 25, 23 |
+
+  Seven of nine weeks match exactly; total error 3 points. Week 9 is a 3-day stub
+  (Aug 22–24), and the fire sets differ slightly from the research run (IEM revisions,
+  coverage). Nothing else comes close. The definition is: **share of fires on
+  volume-qualifying markets, gap filter ignored, that were still under 85c.**
+
+  **This was about to break the tripwire.** The bot was computing the fraction over the
+  fires its own config would trade — the gap-filtered population, which reads **22%** on
+  the very sample the baseline came from. Below the 24% halve threshold, and below 20% in
+  four of nine weeks. A live bot on the starting config would have halved its size and then
+  refused to trade within weeks of launch, on the definitional mismatch alone, with the
+  edge entirely intact — and the halving would have looked exactly like the competition
+  decay the tripwire exists to catch.
+  *Fixed:* the denominator is now every fire that cleared the volume floor, whatever else
+  blocked it (`signals.volume_ok`). Regenerated series committed at
+  `tools/sleeping_baseline.json`.

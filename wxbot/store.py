@@ -25,10 +25,12 @@ CREATE TABLE IF NOT EXISTS signals (
   fire_valid_time TEXT NOT NULL, fire_fetch_time TEXT NOT NULL,
   signal_time TEXT NOT NULL, market_quote_time TEXT NOT NULL,
   tradeable INTEGER NOT NULL, blocked_by TEXT NOT NULL, sleeping INTEGER NOT NULL,
-  -- 1 when nothing but the entry-cost ceiling stood in the way. The kill switch's
-  -- denominator is these fires: a fire on an illiquid market the config would never
-  -- have traded is not evidence about whether the edge is being competed away.
+  -- 1 when nothing but the entry-cost ceiling stood in the way.
   cost_eligible INTEGER NOT NULL,
+  -- 1 when the market cleared the volume floor at fire time, whatever else blocked it.
+  -- This is the kill switch's denominator, because that is the population PRECOMMIT's
+  -- baseline series was computed over (see AUDIT-lookahead.md C).
+  volume_ok INTEGER NOT NULL DEFAULT 0,
   mode TEXT NOT NULL, config_sha TEXT NOT NULL,
   book_json TEXT, created_at TEXT NOT NULL
 );
@@ -80,6 +82,14 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Additive migrations only. A journal that cannot be read after an upgrade is a
+        journal that cannot reconcile."""
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(signals)")}
+        if "volume_ok" not in have:
+            self.db.execute("ALTER TABLE signals ADD COLUMN volume_ok INTEGER NOT NULL DEFAULT 0")
 
     # ---------------------------------------------------------------- writes
     def record_signal(self, sig: Signal, mode: str, config_sha: str,
@@ -90,14 +100,15 @@ class Store:
                (client_order_id, ticker, series, station, side, target, entry_cost_cents,
                 threshold, confirmed_floor, metar_gap, fire_valid_time, fire_fetch_time,
                 signal_time, market_quote_time, tradeable, blocked_by, sleeping,
-                cost_eligible, mode, config_sha, book_json, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                cost_eligible, volume_ok, mode, config_sha, book_json, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (coid, sig.ticker, sig.series, sig.station, sig.side, sig.target,
              sig.entry_cost_cents, sig.threshold, sig.confirmed_floor, sig.metar_gap,
              sig.fire_valid_time.isoformat(), sig.fire_fetch_time.isoformat(),
              sig.signal_time.isoformat(), sig.market_quote_time.isoformat(),
              int(sig.tradeable), json.dumps(list(sig.blocked_by)), int(sig.sleeping),
              int(all(b.startswith("entry_cost") for b in sig.blocked_by)),
+             int(not any(b.startswith("volume_") for b in sig.blocked_by)),
              mode, config_sha, json.dumps(book) if book else None, now_utc().isoformat()))
         if cur.rowcount == 0:
             row = self.db.execute(
@@ -168,11 +179,14 @@ class Store:
 
     def fires_between(self, start: dt.datetime, end: dt.datetime,
                       cost_eligible_only: bool = False,
-                      modes: tuple[str, ...] | None = None) -> list[sqlite3.Row]:
+                      modes: tuple[str, ...] | None = None,
+                      volume_ok_only: bool = False) -> list[sqlite3.Row]:
         args: list = [utc(start).isoformat(), utc(end).isoformat()]
         q = "SELECT * FROM signals WHERE fire_valid_time >= ? AND fire_valid_time < ?"
         if cost_eligible_only:
             q += " AND cost_eligible=1"
+        if volume_ok_only:
+            q += " AND volume_ok=1"
         if modes:
             q += f" AND mode IN ({','.join('?' * len(modes))})"
             args += list(modes)

@@ -61,7 +61,9 @@ def main() -> int:
     start, end = dt.date.fromisoformat(a.start), dt.date.fromisoformat(a.end)
     wide = dataclasses.replace(cfg, mode="replay", signal=dataclasses.replace(
         cfg.signal, min_market_volume=-1.0, gap_filter_enabled=False))
-    raw = replay.replay_range(wide, start, end)
+    # volume_at_fire=False: no volume gate is applied here, so resolving fire-time volume
+    # would be ~1,800 requests for a number this tool never reads.
+    raw = replay.replay_range(wide, start, end, volume_at_fire=False)
     fires = [(s, m, float(m.get("volume_fp") or m.get("volume") or 0)) for s, m in raw]
     print(f"rule fires with a quote, no filters: {len(fires)}", file=sys.stderr)
 

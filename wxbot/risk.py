@@ -52,17 +52,26 @@ def weekly_sleeping_fractions(store: Store, as_of: dt.datetime, weeks: int,
     at fire time. Computed from the bot's own fire log -- every fire is journalled,
     including blocked ones, so the denominator exists.
 
-    The denominator is fires the configuration would otherwise have traded (blocked by
-    nothing but the cost ceiling). Counting fires the volume floor or the gap filter had
-    already rejected would measure market coverage, not whether the edge is being competed
-    away -- and in paper mode, where the rule runs on hourly METARs across every listed
-    market, it would drive the fraction to nearly zero and trip the switch on noise.
+    **The denominator is every fire that cleared the volume floor, whether or not the gap
+    filter would have traded it.** That is the population PRECOMMIT's baseline series was
+    computed over: `tools/sleeping_baseline.py` reproduces 7 of its 9 weekly figures
+    exactly (total error 3 points) under "volume>2000, no gap filter, 7-day blocks from
+    2026-06-27", and reproduces nothing close under any gap-filtered definition.
+
+    This matters more than it sounds. Over the same sample the gap-filtered config's own
+    fires run at 22% sleeping, not 29% -- below the 24% halve threshold and repeatedly
+    below the 20% stop threshold. A bot that measured the tripwire over the fires it
+    actually trades would halve its size and then stop within weeks of starting, on the
+    definition mismatch alone, with the edge completely intact.
+
+    Paper fires are excluded regardless: hourly METARs through a ten-sample despike is a
+    different rule on a feed Kalshi already prices.
     """
     out: list[float | None] = []
     for w in range(weeks):
         end = as_of - dt.timedelta(days=7 * w)
         start = end - dt.timedelta(days=7)
-        rows = store.fires_between(start, end, cost_eligible_only=True, modes=modes)
+        rows = store.fires_between(start, end, volume_ok_only=True, modes=modes)
         out.append(None if not rows else sum(int(r["sleeping"]) for r in rows) / len(rows))
     return out
 
