@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+state/*.sqlite3
+state/*.sqlite3-*
+logs/*.jsonl

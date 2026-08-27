@@ -1,0 +1,108 @@
+# Frozen trading configuration. Source of truth: ~/all_repos/weathertest/PRECOMMIT.md
+# Every number here is either (a) copied from PRECOMMIT.md, or (b) marked NOT-IN-PRECOMMIT
+# with the research script it was ported from. Nothing here was tuned by the bot author.
+# The sha256 of this file is logged with every order and every signal intent.
+
+version: 1
+frozen_from: "PRECOMMIT.md 2026-08-26"
+
+mode: paper                 # paper | micro_pilot | replay
+
+signal:
+  # PRECOMMIT "Starting configuration": 3-of-10min despike, haircut 0, entry cost < 85c,
+  # + metar_gap <= -4 filter.
+  despike_n: 3              # PRECOMMIT
+  despike_m: 10             # PRECOMMIT
+  haircut_f: 0              # PRECOMMIT
+  entry_cost_max_cents: 85  # PRECOMMIT (strict <)
+  gap_filter_enabled: true  # PRECOMMIT (starting config only; NOT shown better than unfiltered)
+  gap_filter_max_f: -4      # PRECOMMIT ("metar_gap <= -4"); hcdecide.py used `gap >= -3 -> skip`
+  gap_filter_requires_metar: true   # NOT-IN-PRECOMMIT. hcdecide.py:`if not pub or ...: continue`
+                                    # i.e. no METAR visible yet => no trade. Ported as-is.
+  metar_dissemination_lag_s: 300    # NOT-IN-PRECOMMIT. hcdecide.py/sep.py DISS=300.
+                                    # Replay stamps fetch_time = valid_time + this.
+  min_market_volume: 2000   # NOT-IN-PRECOMMIT but present in EVERY research fire path
+                            # (despike/depth/oos/exposure/hcdecide: `volume_fp <= 2000 -> skip`).
+                            # BACKTEST USES FINAL VOLUME = LOOKAHEAD. See PHASE0.md.
+
+risk:
+  per_fire_contracts: 500          # PRECOMMIT (PROVISIONAL - consumed-liquidity proxy)
+  per_city_day_contracts: 500      # PRECOMMIT
+  per_day_notional_usd: null       # NOT-IN-PRECOMMIT. null = refuse to trade until set.
+  daily_loss_breaker_usd: 250      # NOT-IN-PRECOMMIT. Conservative default chosen by the
+                                   # implementation, flagged for your decision. Realised+unrealised
+                                   # loss over one UTC day; breach => stop for the day.
+  max_signal_age_s: 120            # NOT-IN-PRECOMMIT. Refuse to send on a stale fire.
+  micro_pilot:
+    per_fire_contracts: 5          # spec Phase 0.4
+    total_notional_usd: 250        # spec Phase 0.4
+
+kill_switch:
+  # PRECOMMIT "Kill switch". Fraction of rule fires where entry cost < 85c at fire time.
+  halve_size_below: 0.24
+  stop_trading_below: 0.20
+  consecutive_weeks: 2
+  baseline_weekly: [0.26, 0.32, 0.31, 0.29, 0.27, 0.27, 0.32, 0.30, 0.29]
+
+fees:
+  # ceil(0.07 * contracts * p * (1-p) * 100)/100 -- identical in every research script.
+  per_contract_rate: 0.07          # NOT-IN-PRECOMMIT (research-script constant)
+
+reconcile:
+  entry_price_tolerance_cents: 1   # NOT-IN-PRECOMMIT (Phase 2 default)
+  timing_tolerance_s: 120          # NOT-IN-PRECOMMIT (Phase 2 default)
+
+feeds:
+  obs: iem_currents                # iem_archive | iem_currents | synoptic
+  high_rate_source: iem_metar      # which Obs.source drives the despike.
+                                   # iem_metar = paper mode on the only live feed that
+                                   # exists today; switch to iem_1min when a real
+                                   # 1-minute feed is resolved. NOT-IN-PRECOMMIT: the
+                                   # despike window is 10 *samples*, so on METAR this is
+                                   # ~10 hours of confirmation, not 10 minutes. See PHASE0.md.
+  sweep_workers: 6                 # booklog.py WORKERS=6
+  book_sweep: fires_only           # fires_only = fetch an orderbook only for a market the
+                                   # rule has fired on (the rule fires a few times a day;
+                                   # sweeping 240 books every 30s just collects 429s).
+                                   # `all` reproduces booklog.py's continuous depth log.
+  replay:
+    high_rate_lag_s: 0             # 0 reproduces the research scripts exactly (they fired
+                                   # at valid_time). Any other value is a what-if.
+  cache_dir: "~/all_repos/weathertest/data"   # reuse the research cache; disk is nearly full
+  http_timeout_s: 25
+  poll_interval_s: 30              # booklog.py PERIOD=30
+  synoptic:
+    token: null                    # unresolved; deadline 2026-09-25 per PRECOMMIT
+
+kalshi:
+  base_url: "https://api.elections.kalshi.com/trade-api/v2"
+  requests_per_second: 8           # NOT-IN-PRECOMMIT: Kalshi 429s a burst of reads
+  key_id_env: "KALSHI_KEY_ID"
+  private_key_path_env: "KALSHI_PRIVATE_KEY_PATH"
+
+storage:
+  db_path: "state/wxbot.sqlite3"
+  log_dir: "logs"
+
+cities:
+  # series_ticker: [station, tz]. 7 in-sample + 13 OOS, exactly as the research used them.
+  KXHIGHNY:     ["NYC", "America/New_York"]
+  KXHIGHCHI:    ["MDW", "America/Chicago"]
+  KXHIGHPHIL:   ["PHL", "America/New_York"]
+  KXHIGHDEN:    ["DEN", "America/Denver"]
+  KXHIGHAUS:    ["AUS", "America/Chicago"]
+  KXHIGHLAX:    ["LAX", "America/Los_Angeles"]
+  KXHIGHMIA:    ["MIA", "America/New_York"]
+  KXHIGHTHOU:   ["HOU", "America/Chicago"]
+  KXHIGHTOKC:   ["OKC", "America/Chicago"]
+  KXHIGHTBOS:   ["BOS", "America/New_York"]
+  KXHIGHTPHX:   ["PHX", "America/Phoenix"]
+  KXHIGHTDC:    ["DCA", "America/New_York"]
+  KXHIGHTSFO:   ["SFO", "America/Los_Angeles"]
+  KXHIGHTSATX:  ["SAT", "America/Chicago"]
+  KXHIGHTSEA:   ["SEA", "America/Los_Angeles"]
+  KXHIGHTATL:   ["ATL", "America/New_York"]
+  KXHIGHTDAL:   ["DFW", "America/Chicago"]
+  KXHIGHTMIN:   ["MSP", "America/Chicago"]
+  KXHIGHTLV:    ["LAS", "America/Los_Angeles"]
+  KXHIGHTNOLA:  ["MSY", "America/Chicago"]
