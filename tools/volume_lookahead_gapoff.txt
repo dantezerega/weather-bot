@@ -1,0 +1,32 @@
+rule fires with no volume floor: 1865
+  25/1865
+  275/1865
+  500/1865
+  700/1865
+  800/1865
+  850/1865
+  900/1865
+  975/1865
+  1125/1865
+  1175/1865
+  1275/1865
+  1300/1865
+  1400/1865
+  1650/1865
+  1700/1865
+
+gap filter: off   tradeable fires priced: 454
+  pass both definitions            : 428
+  pass FINAL only (lookahead adds) : 25  losers=1
+  pass FIRE-TIME only (lookahead drops): 0  losers=0
+  pass neither                     : 1
+
+  share of a market's final volume that had traded by fire time: p10=0.22 med=0.45 p90=0.67
+
+at a flat 500 contracts (not a fill model -- for comparing sets only):
+  final-volume filter (as researched) n=453 losers=43 err=  9.5% net@cap500=$+73,050 roi=+56.7%
+  fire-time volume filter (honest)   n=428 losers=42 err=  9.8% net@cap500=$+69,944 roi=+58.2%
+  no volume filter at all            n=454 losers=43 err=  9.5% net@cap500=$+73,178 roi=+56.6%
+  the lookahead-only markets         n= 25 losers= 1 err=  4.0% net@cap500=$+3,106 roi=+35.6%
+
+wrote /Users/dantezerega/all_repos/weather-bot/tools/volume_lookahead.json

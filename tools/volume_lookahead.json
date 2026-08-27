@@ -12,8 +12,8 @@
    "metar_gap": -4,
    "won": true,
    "volume_final": 19928.6,
-   "volume_at_fire": 7178.25,
-   "share_before_fire": 0.3602,
+   "volume_at_fire": 7302.34,
+   "share_before_fire": 0.3664,
    "passes_final": true,
    "passes_at_fire": true
   },
@@ -25,8 +25,8 @@
    "metar_gap": -4,
    "won": true,
    "volume_final": 17736.93,
-   "volume_at_fire": 4498.85,
-   "share_before_fire": 0.2536,
+   "volume_at_fire": 4795.49,
+   "share_before_fire": 0.2704,
    "passes_final": true,
    "passes_at_fire": true
   }

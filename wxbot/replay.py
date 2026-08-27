@@ -15,6 +15,7 @@ import datetime as dt
 import json
 import urllib.parse
 import zoneinfo
+import dataclasses
 from dataclasses import dataclass
 
 from .config import Config
@@ -58,6 +59,28 @@ class ArchiveKalshi:
                 break
         return out
 
+    def volume_at(self, series: str, ticker: str, fire_ts: int, day: dt.date) -> float:
+        """Cumulative volume traded in this market up to the fire minute.
+
+        The market json's `volume_fp` is FINAL volume -- the whole day's trading, most of
+        it after the fire and much of it caused by the repricing this strategy trades
+        against. Using it to decide whether a market was liquid enough to trade is bug #7:
+        a fire-time predicate fed a settled-outcome number. This sums the 1-minute candles
+        instead, which is what the live bot can actually see.
+
+        Hourly candles are not a shortcut here: Kalshi truncates the returned window, and
+        an hourly reconstruction understated fire-time volume on 12 of 25 boundary markets.
+        """
+        start = int(dt.datetime.combine(day - dt.timedelta(days=2), dt.time(),
+                                        tzinfo=dt.UTC).timestamp())
+        q = {"start_ts": start, "end_ts": fire_ts, "period_interval": 1}
+        body = get(f"{self.base}/series/{series}/markets/{ticker}/candlesticks?"
+                   f"{urllib.parse.urlencode(q)}", self.timeout,
+                   self._cache("candles_min", f"{ticker}_{fire_ts}.json"), min_cache_bytes=20)
+        return sum(float(c.get("volume_fp") or 0)
+                   for c in json.loads(body).get("candlesticks", [])
+                   if int(c["end_period_ts"]) <= fire_ts)
+
     def quotes(self, series: str, ticker: str, start_ts: int, end_ts: int) -> dict[int, tuple[float, float]]:
         """{unix_minute_end: (yes_bid, yes_ask)}; probe.py:quote_series, unchanged."""
         q = {"start_ts": start_ts, "end_ts": end_ts, "period_interval": 1}
@@ -81,7 +104,7 @@ _placeholder = MarketState.unpriced          # pass-1 market; see MarketState.un
 
 
 def replay_market(cfg: Config, window: ObsWindow, market: dict, series: str, station: str,
-                  kalshi: ArchiveKalshi) -> Signal | None:
+                  kalshi: ArchiveKalshi, volume_at_fire: bool = True) -> Signal | None:
     """One market, one city-day. Two calls to the same evaluate(): find the fire, then
     price it at that minute."""
     strike = parse_strike(market.get("title", ""))
@@ -108,7 +131,21 @@ def replay_market(cfg: Config, window: ObsWindow, market: dict, series: str, sta
     priced = MarketState(ticker=market["ticker"], series=series, station=station, strike=strike,
                          yes_bid=px[0], yes_ask=px[1], quote_time=as_of, volume=volume,
                          book=None)
-    return evaluate(truncated, priced, cfg)
+    sig = evaluate(truncated, priced, cfg)
+    if sig is None or not volume_at_fire:
+        return sig
+
+    # Everything above priced the market on FINAL volume, which is lookahead. Only a fire
+    # that survives the other gates is worth an extra request, so the fire-time volume is
+    # resolved here and the market re-evaluated with it.
+    if sig.tradeable or all(b.startswith("volume_") for b in sig.blocked_by):
+        day = dt.datetime.strptime(market["ticker"].split("-")[1], "%y%b%d").date()
+        try:
+            at_fire = kalshi.volume_at(series, market["ticker"], ts, day)
+        except Exception:                                  # noqa: BLE001 - keep the fire
+            return sig
+        return evaluate(truncated, dataclasses.replace(priced, volume=at_fire), cfg)
+    return sig
 
 
 def city_day_windows(feed: IEMArchiveFeed, station: str, tz: str, start: dt.date,
@@ -140,8 +177,11 @@ def city_day_windows(feed: IEMArchiveFeed, station: str, tz: str, start: dt.date
 
 
 def replay_range(cfg: Config, start: dt.date, end: dt.date,
-                 series_filter: tuple[str, ...] | None = None) -> list[tuple[Signal, dict]]:
+                 series_filter: tuple[str, ...] | None = None,
+                 volume_at_fire: bool | None = None) -> list[tuple[Signal, dict]]:
     """Every fire the frozen rule produces over [start, end], with its market json."""
+    if volume_at_fire is None:
+        volume_at_fire = bool(cfg.get("feeds", "replay", "volume_at_fire", default=True))
     cache = cfg.get("feeds", "cache_dir", default=None)
     feed = IEMArchiveFeed(cache_dir=cache,
                           timeout=int(cfg.get("feeds", "http_timeout_s", default=25)),
@@ -167,7 +207,8 @@ def replay_range(cfg: Config, start: dt.date, end: dt.date,
             for m in by_day.get(day, []):
                 if m.get("result") not in ("yes", "no"):
                     continue
-                sig = replay_market(cfg, window, m, series, station, kalshi)
+                sig = replay_market(cfg, window, m, series, station, kalshi,
+                                    volume_at_fire=volume_at_fire)
                 if sig is not None:
                     out.append((sig, m))
     out.sort(key=lambda x: x[0].fire_valid_time)

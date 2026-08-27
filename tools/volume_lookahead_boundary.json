@@ -1,0 +1,227 @@
+[
+ {
+  "ticker": "KXHIGHTHOU-26JUL02-B91.5",
+  "gap": "on",
+  "hourly": 1908.63,
+  "minute": 2261.7,
+  "final": 34411.72,
+  "won": true,
+  "still_fails": false
+ },
+ {
+  "ticker": "KXHIGHTSATX-26JUL12-B92.5",
+  "gap": "on",
+  "hourly": 1941.26,
+  "minute": 2146.2,
+  "final": 3112.69,
+  "won": true,
+  "still_fails": false
+ },
+ {
+  "ticker": "KXHIGHTNOLA-26JUL13-B83.5",
+  "gap": "on",
+  "hourly": 1402.38,
+  "minute": 2243.2,
+  "final": 4524.56,
+  "won": true,
+  "still_fails": false
+ },
+ {
+  "ticker": "KXHIGHTATL-26AUG11-B91.5",
+  "gap": "on",
+  "hourly": 1916.36,
+  "minute": 2253.4,
+  "final": 17179.81,
+  "won": true,
+  "still_fails": false
+ },
+ {
+  "ticker": "KXHIGHTNOLA-26JUL03-B91.5",
+  "gap": "off",
+  "hourly": 1488.75,
+  "minute": 1541.0,
+  "final": 6277.67,
+  "won": true,
+  "still_fails": true
+ },
+ {
+  "ticker": "KXHIGHTNOLA-26JUL04-B93.5",
+  "gap": "off",
+  "hourly": 1097.14,
+  "minute": 1500.0,
+  "final": 3949.14,
+  "won": true,
+  "still_fails": true
+ },
+ {
+  "ticker": "KXHIGHTNOLA-26JUL07-B90.5",
+  "gap": "off",
+  "hourly": 1951.12,
+  "minute": 2137.3,
+  "final": 4790.32,
+  "won": true,
+  "still_fails": false
+ },
+ {
+  "ticker": "KXHIGHTMIN-26JUL08-T78",
+  "gap": "off",
+  "hourly": 1322.98,
+  "minute": 4215.3,
+  "final": 16279.44,
+  "won": true,
+  "still_fails": false
+ },
+ {
+  "ticker": "KXHIGHPHIL-26JUL12-B84.5",
+  "gap": "off",
+  "hourly": 1456.0,
+  "minute": 1595.9,
+  "final": 25946.23,
+  "won": true,
+  "still_fails": true
+ },
+ {
+  "ticker": "KXHIGHTNOLA-26JUL12-B87.5",
+  "gap": "off",
+  "hourly": 1377.03,
+  "minute": 1987.9,
+  "final": 2954.22,
+  "won": true,
+  "still_fails": true
+ },
+ {
+  "ticker": "KXHIGHTNOLA-26JUL13-B81.5",
+  "gap": "off",
+  "hourly": 1506.54,
+  "minute": 1580.0,
+  "final": 3625.13,
+  "won": true,
+  "still_fails": true
+ },
+ {
+  "ticker": "KXHIGHTOKC-26JUL14-B88.5",
+  "gap": "off",
+  "hourly": 1497.29,
+  "minute": 2047.0,
+  "final": 5953.73,
+  "won": true,
+  "still_fails": false
+ },
+ {
+  "ticker": "KXHIGHTDC-26JUL18-B94.5",
+  "gap": "off",
+  "hourly": 1434.12,
+  "minute": 3241.4,
+  "final": 8253.22,
+  "won": false,
+  "still_fails": false
+ },
+ {
+  "ticker": "KXHIGHTSATX-26JUL19-B93.5",
+  "gap": "off",
+  "hourly": 1400.81,
+  "minute": 1661.0,
+  "final": 4024.52,
+  "won": true,
+  "still_fails": true
+ },
+ {
+  "ticker": "KXHIGHTNOLA-26JUL21-B94.5",
+  "gap": "off",
+  "hourly": 1495.24,
+  "minute": 1724.4,
+  "final": 5096.69,
+  "won": true,
+  "still_fails": true
+ },
+ {
+  "ticker": "KXHIGHTNOLA-26JUL23-B89.5",
+  "gap": "off",
+  "hourly": 1102.28,
+  "minute": 1318.8,
+  "final": 3970.3,
+  "won": true,
+  "still_fails": true
+ },
+ {
+  "ticker": "KXHIGHTMIN-26JUL26-B96.5",
+  "gap": "off",
+  "hourly": 1909.0,
+  "minute": 2199.0,
+  "final": 6895.58,
+  "won": true,
+  "still_fails": false
+ },
+ {
+  "ticker": "KXHIGHTBOS-26JUL30-B68.5",
+  "gap": "off",
+  "hourly": 1600.84,
+  "minute": 3652.2,
+  "final": 19734.72,
+  "won": true,
+  "still_fails": false
+ },
+ {
+  "ticker": "KXHIGHTMIN-26AUG04-T76",
+  "gap": "off",
+  "hourly": 369.96,
+  "minute": 580.0,
+  "final": 4776.14,
+  "won": true,
+  "still_fails": true
+ },
+ {
+  "ticker": "KXHIGHTNOLA-26AUG05-T92",
+  "gap": "off",
+  "hourly": 1821.7,
+  "minute": 1833.7,
+  "final": 2644.11,
+  "won": true,
+  "still_fails": true
+ },
+ {
+  "ticker": "KXHIGHTSATX-26AUG06-B96.5",
+  "gap": "off",
+  "hourly": 1615.23,
+  "minute": 2906.2,
+  "final": 3450.0,
+  "won": true,
+  "still_fails": false
+ },
+ {
+  "ticker": "KXHIGHTDC-26AUG08-B91.5",
+  "gap": "off",
+  "hourly": 971.35,
+  "minute": 1167.9,
+  "final": 2414.09,
+  "won": true,
+  "still_fails": true
+ },
+ {
+  "ticker": "KXHIGHTSATX-26AUG16-B97.5",
+  "gap": "off",
+  "hourly": 1538.81,
+  "minute": 1651.1,
+  "final": 2183.6,
+  "won": true,
+  "still_fails": true
+ },
+ {
+  "ticker": "KXHIGHTDC-26AUG22-B77.5",
+  "gap": "off",
+  "hourly": 1384.24,
+  "minute": 1523.2,
+  "final": 2449.24,
+  "won": true,
+  "still_fails": true
+ },
+ {
+  "ticker": "KXHIGHTSATX-26AUG22-B101.5",
+  "gap": "off",
+  "hourly": 1747.12,
+  "minute": 2494.9,
+  "final": 4226.66,
+  "won": true,
+  "still_fails": false
+ }
+]

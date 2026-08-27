@@ -12,8 +12,40 @@ Markets that end up heavily traded are disproportionately ones that stayed conte
 Every number in PRECOMMIT that came through these scripts (424 fires, 44.2% ROI, the
 0/35 error record, the depth percentiles, the latency curve) was computed on a sample
 selected partly on how the day turned out.
-*Status:* reconstruction running — `tools/volume_lookahead.py` re-derives cumulative
-volume at each fire minute from the 1-minute candles and diffs the fire sets.
+*Status: measured 2026-08-27.* `tools/volume_lookahead.py` re-derives cumulative volume at
+each fire minute by summing 1-minute candles, re-runs the frozen rule, and diffs the fire
+sets. Over 2026-06-27 .. 2026-08-24, 1,865 rule fires with no volume floor:
+
+| | starting config (gap ≤ −4) | unfiltered rule |
+|---|---|---|
+| priced tradeable fires | 36 | 454 |
+| pass both volume definitions | 36 | 440 |
+| **admitted only by FINAL volume (the lookahead)** | **0** | **13** |
+| admitted only by fire-time volume | 0 | 0 |
+| error rate, final-volume filter | 0.0% (0/36) | 9.5% (43/453) |
+| error rate, fire-time filter | 0.0% (0/36) | 9.8% (43/440) |
+| net at a flat 500 contracts | $7,884 → $7,884 | $73,050 → $71,240 |
+
+**The starting config is untouched: every one of its fires had already cleared 2,000
+contracts at the fire minute.** "0 observed errors" does not rest on a filtered sample.
+
+The unfiltered rule loses 13 of 453 trades (2.9%), all of them winners, none added. So the
+lookahead was not inflating the edge — the 13 it admitted returned +39.3% against the
+set's +57%, i.e. it was mildly *diluting* it. ROI rises to +57.4% once they are removed.
+The feared mechanism (selecting markets that stayed contested) does not bite at a
+threshold as low as 2,000.
+
+Caveats kept honest: this measures set membership only, at a flat 500 contracts — the fill
+model (A3) is still post-decision, so the dollar figures are not re-derived. And an hourly
+candle reconstruction is not good enough: Kalshi truncates the hourly window, and it
+understated fire-time volume on 12 of 25 boundary markets, which is why both the tool and
+replay now sum 1-minute candles.
+
+*Fixed:* `feeds.replay.volume_at_fire: true` — replay resolves `min_market_volume` against
+volume traded by the fire minute, so the regression path no longer carries the bug it is
+supposed to catch. The full suite (90 tests) passes unchanged under it. The filter is still
+a volume number rather than a book-derived liquidity proxy; that swap belongs with the
+Phase 3 depth work, when booklog has resting-depth data to build the proxy from.
 
 **A2 — `result in ("yes","no")` as a set-membership filter.**
 `despike.py:62`, `earlylock.py:59`, `hcdecide.py:29`.

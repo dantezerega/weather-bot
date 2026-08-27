@@ -140,7 +140,11 @@ def test_no_metar_fires_are_blocked_by_the_shipped_default(cfg, ticker):
     permissive = variant(cfg, gap_filter_requires_metar=False)
     sig2 = [s for s, _m in replay.replay_range(permissive, day, day, series_filter=(series,))
             if s.ticker == ticker][0]
-    assert sig2.tradeable
+    assert "no_metar_published_at_fire" not in sig2.blocked_by
+    # KXHIGHTMIN-26AUG04-T76 is separately one of the 13 markets that only cleared the
+    # volume floor AFTER the fire (580 traded by fire time, 4,776 by settlement), so under
+    # fire-time volume it stays blocked for a second, unrelated reason.
+    assert sig2.tradeable or all(b.startswith("volume_") for b in sig2.blocked_by)
 
 
 @pytest.mark.parametrize("i", range(35 if FULL else 6))

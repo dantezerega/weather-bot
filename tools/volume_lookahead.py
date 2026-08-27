@@ -23,36 +23,18 @@ import datetime as dt
 import json
 import os
 import sys
-import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from wxbot import config as cfgmod          # noqa: E402
 from wxbot import replay                    # noqa: E402
-from wxbot.feeds.http import get            # noqa: E402
 from wxbot.pnl import Trade, totals         # noqa: E402
 
-CACHE = os.path.expanduser("~/all_repos/weather-bot/state/cache/candles_open")
-
-
-def cumulative_volume(series: str, ticker: str, fire_ts: int, day: dt.date,
-                      base: str) -> float:
-    """Volume traded in this market up to and including the fire minute.
-
-    The research candle cache only spans fire-3h .. fire+9h, which would understate the
-    number, so this pulls the full window from the day before the market's date (markets
-    list a day ahead) through the fire minute, into its own cache.
-    """
-    start = int(dt.datetime.combine(day - dt.timedelta(days=2), dt.time(), tzinfo=dt.UTC).timestamp())
-    q = {"start_ts": start, "end_ts": fire_ts, "period_interval": 60}   # hourly is enough
-    body = get(f"{base}/series/{series}/markets/{ticker}/candlesticks?{urllib.parse.urlencode(q)}",
-               timeout=45, cache_path=os.path.join(CACHE, f"{ticker}_{fire_ts}.json"),
-               min_cache_bytes=20)
-    total = 0.0
-    for c in json.loads(body).get("candlesticks", []):
-        if int(c["end_period_ts"]) <= fire_ts:
-            total += float(c.get("volume_fp") or 0)
-    return total
+def cumulative_volume(kalshi, series: str, ticker: str, fire_ts: int, day: dt.date) -> float:
+    """One implementation, shared with replay: ArchiveKalshi.volume_at sums the 1-minute
+    candles up to the fire. Hourly candles were tried first and understated fire-time
+    volume on 12 of 25 boundary markets -- Kalshi truncates the hourly window."""
+    return kalshi.volume_at(series, ticker, fire_ts, day)
 
 
 def main() -> int:
@@ -65,7 +47,7 @@ def main() -> int:
     a = ap.parse_args()
 
     cfg = cfgmod.load(a.config)
-    base = cfg.get("kalshi", "base_url")
+    kalshi = replay.ArchiveKalshi(cache_dir=cfg.get("feeds", "cache_dir", default="data"))
     # the rule, with the volume floor removed entirely: we need every fire, then we apply
     # the two volume definitions to the same set.
     novol = dataclasses.replace(cfg, mode="replay", signal=dataclasses.replace(
@@ -73,7 +55,10 @@ def main() -> int:
         gap_filter_enabled=(a.gap_filter == "on")))
 
     start, end = dt.date.fromisoformat(a.start), dt.date.fromisoformat(a.end)
-    fires = replay.replay_range(novol, start, end, tuple(a.series) if a.series else None)
+    # volume_at_fire=False: this tool needs the raw fire set with FINAL volume attached,
+    # then applies both volume definitions itself.
+    fires = replay.replay_range(novol, start, end, tuple(a.series) if a.series else None,
+                                volume_at_fire=False)
     print(f"rule fires with no volume floor: {len(fires)}", file=sys.stderr)
 
     floor = cfg.signal.min_market_volume
@@ -84,7 +69,7 @@ def main() -> int:
         fire_ts = int(sig.fire_valid_time.timestamp())
         day = dt.datetime.strptime(sig.ticker.split("-")[1], "%y%b%d").date()
         try:
-            vol_at_fire = cumulative_volume(sig.series, sig.ticker, fire_ts, day, base)
+            vol_at_fire = cumulative_volume(kalshi, sig.series, sig.ticker, fire_ts, day)
         except Exception as e:                    # noqa: BLE001
             print(f"  candles({sig.ticker}) failed: {e}", file=sys.stderr)
             continue

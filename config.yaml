@@ -74,6 +74,10 @@ feeds:
   replay:
     high_rate_lag_s: 0             # 0 reproduces the research scripts exactly (they fired
                                    # at valid_time). Any other value is a what-if.
+    volume_at_fire: true           # Resolve min_market_volume against volume traded BY the
+                                   # fire minute (summed 1-minute candles), not the market's
+                                   # final settled volume. false reproduces the research
+                                   # scripts' lookahead. See AUDIT-lookahead.md A1.
   cache_dir: "~/all_repos/weathertest/data"   # reuse the research cache; disk is nearly full
   http_timeout_s: 25
   poll_interval_s: 30              # booklog.py PERIOD=30
