@@ -252,6 +252,11 @@ class Harness:
         period = float(self.cfg.get("feeds", "poll_interval_s", default=30))
         self.log.note(f"start mode={self.mode} config={self.cfg.sha256[:12]} "
                       f"feed={getattr(self.feed, 'name', '?')} trading={self.client.can_trade}")
+        if self.high_rate_source == "iem_metar":
+            self.log.note("PLUMBING ONLY: the despike is running on hourly METARs, so "
+                          "'3-of-10min' is 3 of the last 10 hourly observations -- a "
+                          "different rule, on the feed Kalshi already prices. This fire "
+                          "log tests the code path and says nothing about edge.")
         i = 0
         while iterations is None or i < iterations:
             t0 = time.time()

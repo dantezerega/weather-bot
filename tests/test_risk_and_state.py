@@ -137,8 +137,21 @@ def test_sleeping_fraction_counts_cost_eligible_fires(cfg, store):
                                    tradeable=cheap,
                                    blocked=() if cheap else ("entry_cost_92c_>=_85c",)),
                             "paper", cfg.sha256, None)
-    fr = weekly_sleeping_fractions(store, T + dt.timedelta(hours=1), 1)
+    fr = weekly_sleeping_fractions(store, T + dt.timedelta(hours=1), 1, modes=("paper",))
     assert fr[0] == pytest.approx(0.3)
+
+
+def test_paper_fires_never_reach_the_kill_switch(cfg, store):
+    """Paper mode runs the despike on hourly METARs: a different rule on a feed Kalshi
+    already prices. Its fires must not calibrate a tripwire about the real one."""
+    for i in range(10):
+        store.record_signal(signal(ticker=f"P-{i}", fire=T - dt.timedelta(minutes=i),
+                                   sleeping=False, cost=99.0, tradeable=False,
+                                   blocked=("entry_cost_99c_>=_85c",)),
+                            "paper", cfg.sha256, None)
+    assert weekly_sleeping_fractions(store, T + dt.timedelta(hours=1), 1) == [None]
+    assert weekly_sleeping_fractions(store, T + dt.timedelta(hours=1), 1,
+                                     modes=("paper",)) == [pytest.approx(0.0)]
 
 
 def test_sleeping_fraction_ignores_fires_the_config_would_not_trade(cfg, store):
@@ -149,7 +162,8 @@ def test_sleeping_fraction_ignores_fires_the_config_would_not_trade(cfg, store):
                                    sleeping=False, cost=100.0, tradeable=False,
                                    blocked=("entry_cost_100c_>=_85c", "volume_800_<=_2000")),
                             "paper", cfg.sha256, None)
-    assert weekly_sleeping_fractions(store, T + dt.timedelta(hours=1), 1) == [None]
+    assert weekly_sleeping_fractions(store, T + dt.timedelta(hours=1), 1,
+                                     modes=("paper",)) == [None]
 
 
 def test_live_mode_refuses_when_the_daily_notional_cap_is_unset(cfg, store):

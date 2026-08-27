@@ -37,7 +37,15 @@ class RiskDecision:
         return "; ".join(self.reasons)
 
 
-def weekly_sleeping_fractions(store: Store, as_of: dt.datetime, weeks: int) -> list[float | None]:
+TRADING_MODES = ("micro_pilot", "live")
+"""Paper fires are excluded from the kill-switch metric on purpose. Paper mode runs the
+despike over hourly METARs -- ten samples is ten hours, not ten minutes -- so it is a
+different rule watching a feed Kalshi already prices. Its fire log tests plumbing and
+carries no information about whether the edge is being competed away."""
+
+
+def weekly_sleeping_fractions(store: Store, as_of: dt.datetime, weeks: int,
+                              modes: tuple[str, ...] = TRADING_MODES) -> list[float | None]:
     """Sleeping-mode fraction per trailing week, newest first.
 
     PRECOMMIT: share of rule fires where the market has not yet repriced (entry cost < 85c)
@@ -54,7 +62,7 @@ def weekly_sleeping_fractions(store: Store, as_of: dt.datetime, weeks: int) -> l
     for w in range(weeks):
         end = as_of - dt.timedelta(days=7 * w)
         start = end - dt.timedelta(days=7)
-        rows = store.fires_between(start, end, cost_eligible_only=True)
+        rows = store.fires_between(start, end, cost_eligible_only=True, modes=modes)
         out.append(None if not rows else sum(int(r["sleeping"]) for r in rows) / len(rows))
     return out
 

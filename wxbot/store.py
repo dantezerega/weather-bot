@@ -167,11 +167,16 @@ class Store:
                 for r in rows}
 
     def fires_between(self, start: dt.datetime, end: dt.datetime,
-                      cost_eligible_only: bool = False) -> list[sqlite3.Row]:
-        q = ("SELECT * FROM signals WHERE fire_valid_time >= ? AND fire_valid_time < ?"
-             + (" AND cost_eligible=1" if cost_eligible_only else "")
-             + " ORDER BY fire_valid_time")
-        return list(self.db.execute(q, (utc(start).isoformat(), utc(end).isoformat())))
+                      cost_eligible_only: bool = False,
+                      modes: tuple[str, ...] | None = None) -> list[sqlite3.Row]:
+        args: list = [utc(start).isoformat(), utc(end).isoformat()]
+        q = "SELECT * FROM signals WHERE fire_valid_time >= ? AND fire_valid_time < ?"
+        if cost_eligible_only:
+            q += " AND cost_eligible=1"
+        if modes:
+            q += f" AND mode IN ({','.join('?' * len(modes))})"
+            args += list(modes)
+        return list(self.db.execute(q + " ORDER BY fire_valid_time", args))
 
     def export_orders(self) -> list[dict]:
         """Clean, exportable order log -- assume a compliance reviewer reads it."""

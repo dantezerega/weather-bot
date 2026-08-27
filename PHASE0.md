@@ -52,50 +52,65 @@ loss breaker needs, see below).
   (the lookahead check); signal timestamps ordered valid ≤ fetch ≤ signal; tradeable
   entry costs inside (0, 85); per-trade P&L sums to the total.
 
-## Open questions — I need answers before Phase 1
+## Answers taken (2026-08-27)
 
-1. **The $8.50 median does not exist in the research record.** The other two
-   hand-reconciled trades were found and pinned. No sizing, cap, or exit model reproduces
-   an $8.50 median trade: the unfiltered 424-fire set medians $38.94 at cap 500 (and
-   $6.64 at cap 25, $12.02 at cap 50); the starting config medians $43.73 (38 rows) or
-   $46.64 (35 rows). Where does $8.50 come from? Until you say, that assertion is absent
-   from the tests rather than guessed at.
+- **$8.50 median** — dropped permanently, not hunted. It exists in session prose, not in a
+  script. Same test applied to the rest of PRECOMMIT: see `AUDIT-lookahead.md` section C,
+  which found a second prose-only number — the kill-switch baseline series itself.
+- **38 vs 35** — 35, as shipped (`gap_filter_requires_metar: true`). The sentinel sweep it
+  prompted is in `AUDIT-lookahead.md` section B: `-999` passing `<= -4` (this bug), `999`
+  falling out of every bin in `sep.py`, and NaN losing *both* sides of the city split in
+  `oos.py:102-103` so a city vanishes from both groups.
+- **Loss breaker $700** (two full losses at a 65c entry, cap 500) and **per-day notional
+  $1,500** (~3x the starting config's peak capital). Both in config, both tested.
+  Note the interaction: while the breaker is fed *capital committed today* (Phase 0 has no
+  settlement ingestion), $700 always trips before the $1,500 notional cap. They become
+  independent limits only when Phase 2 feeds the breaker realised P&L.
+- **Integer sizing** — `pnl.Trade` floors to whole contracts and keeps the fractional
+  request for the record. The pinned regression values moved with it: the 2c winner is
+  +$49.91, not +$50.68 (51.8 contracts -> 51); the starting config nets $2,654.28 across
+  35 trades, not $2,659.17.
+- **Paper fires are excluded from the kill-switch metric** (`risk.TRADING_MODES`), and the
+  paper harness says so in its own start-up log. Hourly METARs through a ten-*sample*
+  despike is a different rule on a feed Kalshi already prices; its fire log tests the code
+  path and carries no information about edge.
 
-2. **38 trades or 35?** PRECOMMIT says the starting config is "38 trades / 60 days".
-   `sep.py` writes `metar_gap = -999 - threshold` when no METAR has published before the
-   fire, so three MSP fires (`KXHIGHTMIN-26JUL08-T78`, `-26JUL31-T75`, `-26AUG04-T76`)
-   carry a gap of about −1075 and pass a plain `gap <= -4`. `hcdecide.py` — whose table
-   PRECOMMIT quotes — skips them (`if not pub or ...: continue`). 38 includes them, 35
-   does not. All three won, so the "0 observed errors" claim holds either way; the P&L is
-   $2,716.30 vs $2,659.17. **Shipped default: skip them** (`gap_filter_requires_metar:
-   true`), which is `hcdecide.py`'s behaviour and the conservative reading. One config
-   line flips it.
+## Still open
 
-3. **Daily loss circuit breaker — default $250, needs your number.** Missing from
-   PRECOMMIT, as you noted. $250 is deliberately conservative: one worst-day loss in the
-   backtest was −$410 at cap 500 (−$542 before the per-city-day cap). At $250 the breaker
-   would have fired on the backtest's worst days, which is the point in a pilot and
-   probably wrong once the pilot ends. Also: in Phase 0 it can only see **capital
-   committed today**, not realised P&L, because nothing ingests settlements yet — so it
-   currently trips on exposure, not on loss. Phase 2 replaces the input; the threshold is
-   your call.
 
-4. **Per-day total notional is unset** (`per_day_notional_usd: null`) and the risk layer
-   refuses to trade in full-live mode until it has a number. Micro-pilot is unaffected —
-   its $250 total cap binds instead.
+1. **`volume > 2000` is bug #7 and it is in the frozen numbers.** Reconstruction is
+   running: `tools/volume_lookahead.py` rebuilds cumulative volume at each fire minute from
+   the 1-minute candles and diffs the fire sets against the final-volume filter. Until it
+   lands, PRECOMMIT's headline numbers are provisional and Phase 1 is not started. The
+   filter should end up as a fire-time liquidity proxy from the book, not a volume number.
 
-5. **Live sizing rule is not in PRECOMMIT.** The backtest sized at `min(consumed
+2. **The kill-switch baseline cannot be regenerated.** `26,32,31,29,27,27,32,30,29` appears
+   only in PRECOMMIT.md; no research script computes a weekly sleeping-mode fraction.
+   `tools/sleeping_baseline.py` recomputes the series under each candidate definition
+   (volume floor on/off, gap filter on/off, three week anchorings) and reports whether any
+   reproduces it. If none does, the baseline gets reissued from a script or the tripwire
+   gets recalibrated — a tripwire pointed at prose does not trip. Runs once the 1-minute
+   archive cache is warm.
+
+3. **The signer has still never authenticated.** `tools/signer_walkthrough.py` is written
+   and waits on credentials: signed read, one resting contract far from the touch, read
+   back, cancel, confirm cancel, then a same-client_order_id re-send to prove idempotency
+   binds — each step pausing for you. Step 6 (kill -9 mid-send, restart, confirm no second
+   order) is by hand; the script prints the procedure. Micro-pilot stays off until this
+   passes.
+
+4. **Live sizing rule is not in PRECOMMIT.** The backtest sized at `min(consumed
    liquidity, 500)`, which is not observable live. The bot sends the per-fire cap as an
    immediate-or-cancel limit at the touch and keeps whatever fills. That is the only
    reading consistent with "no order-chasing", but it is an assumption, not a frozen
    number.
 
-6. **`volume > 2000` is load-bearing and is lookahead in the backtest.** Every research
-   fire path skips markets with `volume_fp <= 2000`, but that is *final settled* volume;
-   live, the bot can only see volume so far. It is in config as `min_market_volume: 2000`
-   and applied to fire-time volume live. This will produce reconciliation divergences
-   (Phase 2) that are not bugs — expect them, and consider whether the filter should exist
-   at all. It is absent from PRECOMMIT.
+5. **Booklog is running on this laptop, not the VPS.** It is alive again under a
+   supervisor (`tools/booklog_supervisor.py`) that alerts on death, stall, and disk
+   pressure, and under `caffeinate` because this machine's sleep timer is 1 minute — an
+   idle laptop would have gapped the log every night. The Phase 3 depth gate is two weeks
+   of wall-clock data behind a 2026-09-25 deadline, so it belongs on the VPS with a
+   launchd/systemd unit rather than on a machine that travels.
 
 ## Decisions I made where both spec and PRECOMMIT were silent
 
