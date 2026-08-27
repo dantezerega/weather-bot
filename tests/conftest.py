@@ -9,8 +9,33 @@ import sys
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RESEARCH = os.path.expanduser("~/all_repos/weathertest")
+RESEARCH = os.path.expanduser(os.environ.get("WX_RESEARCH_DIR", "~/all_repos/weathertest"))
 sys.path.insert(0, ROOT)
+
+HAVE_RESEARCH = os.path.isdir(RESEARCH)
+
+# Modules that cannot run without the frozen research repo: they import its modules
+# directly, or they replay against the archive cache that lives inside it.
+RESEARCH_ONLY_MODULES = ("test_replay_regression",)
+
+
+def pytest_collection_modifyitems(config, items):
+    """Skip the research-dependent tests when the research repo is not on this machine.
+
+    This has to be a collection hook rather than a check inside the `research` fixture.
+    The fixture is session-scoped, so whether it skips depends on which test happens to
+    request it first -- which made four tests *fail* on a machine without the repo instead
+    of skipping, and `deploy/deploy.sh` gates a deployment on the suite passing. The VPS
+    deliberately has no research repo (HANDOFF.md §1: it is the frozen evidence and stays
+    put), so "no repo" has to be a clean skip from any collection order.
+    """
+    if HAVE_RESEARCH:
+        return
+    skip = pytest.mark.skip(reason=f"research repo not present at {RESEARCH}")
+    for item in items:
+        module = item.module.__name__.rsplit(".", 1)[-1] if item.module else ""
+        if module in RESEARCH_ONLY_MODULES or "research" in getattr(item, "fixturenames", ()):
+            item.add_marker(skip)
 
 
 @pytest.fixture(scope="session")

@@ -417,16 +417,54 @@ async def cmd_ping(interaction: discord.Interaction) -> None:
 
 # ---------------------------------------------------------------- lifecycle
 
+_synced_once = False
+
+
 @client.event
 async def on_ready() -> None:
-    guild = discord.Object(id=GUILD_ID)
-    # Guild-scoped: registers instantly instead of waiting out global propagation.
-    tree.copy_global_to(guild=guild)
-    await tree.sync(guild=guild)
+    """Register the commands, and be loud about it either way.
+
+    The first version of this awaited `tree.sync()` and threw the result away, then printed
+    a cheerful "13 commands" line that was counting the *local* tree. Discord had
+    registered nothing and there was no way to tell from the log. `sync()` returns what the
+    API actually accepted; that is the only number worth printing.
+    """
+    global _synced_once
     c = cfg()
-    print(f"[discord] {client.user} ready · guild {GUILD_ID} · owner {OWNER_ID} · "
-          f"{len(tree.get_commands())} commands · config {c.sha256[:12]} · mode {c.mode}",
+    print(f"[discord] connected as {client.user} (id {client.user.id}) · "
+          f"guild {GUILD_ID} · owner {OWNER_ID} · config {c.sha256[:12]} · mode {c.mode}",
           flush=True)
+    print(f"[discord] guilds this bot is in: "
+          f"{[(g.id, g.name) for g in client.guilds]}", flush=True)
+
+    if _synced_once:                       # on_ready fires again on every reconnect
+        return
+    guild = discord.Object(id=GUILD_ID)
+    local = [cmd.name for cmd in tree.get_commands()]
+    try:
+        # Guild-scoped: registers instantly instead of waiting out global propagation.
+        tree.copy_global_to(guild=guild)
+        synced = await tree.sync(guild=guild)
+    except discord.Forbidden as e:
+        print(f"[discord] SYNC REFUSED (403): {e}\n"
+              f"          The bot is in the guild but was invited without the "
+              f"`applications.commands` scope. Re-invite with BOTH scopes:\n"
+              f"          https://discord.com/api/oauth2/authorize?client_id="
+              f"{client.user.id}&scope=bot%20applications.commands&permissions=274877990912",
+              file=sys.stderr, flush=True)
+        return
+    except Exception as e:                                        # noqa: BLE001
+        print(f"[discord] SYNC FAILED: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return
+
+    _synced_once = True
+    names = sorted(cmd.name for cmd in synced)
+    if len(synced) != len(local):
+        print(f"[discord] WARNING: {len(local)} commands defined locally but Discord "
+              f"accepted {len(synced)}. Defined: {sorted(local)}", file=sys.stderr,
+              flush=True)
+    print(f"[discord] registered {len(synced)} slash commands in guild {GUILD_ID}: "
+          f"{', '.join('/' + n for n in names)}", flush=True)
     await client.change_presence(activity=discord.Game(name=f"weathertest {c.mode.upper()}"))
 
 
