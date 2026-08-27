@@ -110,6 +110,27 @@ it means the working estimate of the edge belongs at the pessimistic end of ever
 quoted here — not the middle. The starting config's justification is unchanged and remains
 what it always was: **it risks about $450, not that it is demonstrably safer.**
 
+## The pilot config changed
+
+PRECOMMIT's starting config (gap-filtered, cap 500) is superseded by the **unfiltered rule
+at cap 50**: fewer dollars at risk ($369 peak vs $450), 12x the fires (400 vs 33), 43
+observed errors instead of 0, and more than twice the net. Reasoning and the full cap
+sweep are in PRECOMMIT addendum A8; `config.yaml` carries the two changed lines and either
+reverts on its own.
+
+What this does to the pilot in practice: the micro-pilot's own caps (5 contracts, $250
+total) are unchanged and still bind first, so nothing about capital at risk moves today.
+What moves is the fire rate -- roughly 10x more fires reaching the order path, which is the
+entire reason to prefer it.
+
+Portfolio-day risk was measured separately from city-day risk for the first time (A9). The
+worst portfolio day, −$410, was a single trade in a single city; the second worst, −$349,
+was seven cities on one day, so correlated regional weather is real. Two limits were
+calibrated against the wrong statistic and are fixed: the daily notional cap would have
+blocked trades twice in 59 days at cap 500, and the loss breaker was set for a cap the
+pilot no longer runs (now $200, with $700 recorded for the scale target). `config.py`
+refuses to load a configuration where either limit is dead code.
+
 ## Queued, blocked on wall-clock
 
 - `tools/adverse_selection.py` — re-asks "losers offered 27x more size than winners"

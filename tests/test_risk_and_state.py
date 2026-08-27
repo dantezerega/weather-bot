@@ -214,7 +214,8 @@ def test_live_daily_notional_cap_binds(cfg, store):
     see test_loss_breaker_binds_before_the_notional_cap."""
     assert cfg.risk.per_day_notional_usd == 1500
     loose = dataclasses.replace(cfg, risk=dataclasses.replace(
-        cfg.risk, daily_loss_breaker_usd=1_000_000, per_city_day_contracts=10_000))
+        cfg.risk, daily_loss_breaker_usd=1_000_000, per_city_day_contracts=10_000,
+        per_fire_contracts=500))
     r = RiskLayer(loose, store, "live")
     sig = signal(cost=40.0)
     sid = store.record_signal(sig, "live", cfg.sha256, None)
@@ -240,9 +241,10 @@ def test_loss_breaker_binds_before_the_notional_cap(cfg, store):
 
 
 def test_daily_loss_breaker_stops_the_day(cfg, store):
-    """$700: two full losses at a 65c entry and cap 500. Phase 0 feeds it capital
-    committed today, because settlement ingestion does not exist yet."""
-    assert cfg.risk.daily_loss_breaker_usd == 700
+    """$200 for the cap-50 pilot: ~5x the worst portfolio day in the backtest at this cap
+    and ~6 full losses. Phase 0 feeds it capital committed today, because settlement
+    ingestion does not exist yet."""
+    assert cfg.risk.daily_loss_breaker_usd == 200
     r = RiskLayer(cfg, store, "live")
     sig = signal(cost=65.0)
     sid = store.record_signal(sig, "live", cfg.sha256, None)
@@ -275,10 +277,10 @@ def test_city_day_cap_is_per_city(cfg, store):
     when = dt.datetime(2026, 8, 19, 21, 0, tzinfo=dt.UTC)
     den = signal(ticker="KXHIGHDEN-26AUG19-B90.5", station="DEN", fire=when)
     sid = store.record_signal(den, "live", cfg.sha256, None)
-    intent(store, cfg, "den-1", sid, den, 500, 40.0, "live")
+    intent(store, cfg, "den-1", sid, den, 100, 40.0, "live")    # $40, under the breaker
     other = signal(ticker="KXHIGHMIA-26AUG19-B90.5", station="MIA", fire=when)
     d = RiskLayer(cfg, store, "live").approve(other, as_of=when)
-    assert d.approved and d.contracts == 500
+    assert d.approved and d.contracts == cfg.risk.per_fire_contracts
 
 
 def test_portfolio_day_is_one_clock_for_all_cities(cfg):

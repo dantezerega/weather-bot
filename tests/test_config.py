@@ -12,13 +12,18 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def test_frozen_numbers_match_precommit(cfg):
+    """The frozen rule is unchanged. The two numbers PRECOMMIT's addendum A8 supersedes --
+    the gap filter and the per-fire cap -- are asserted at their superseding values, so a
+    silent drift back is still a test failure."""
     s = cfg.signal
     assert (s.despike_n, s.despike_m) == (3, 10)        # 3-of-10min despike
     assert s.haircut_f == 0                             # haircut 0
     assert s.entry_cost_max_cents == 85                 # entry cost < 85c
-    assert s.gap_filter_enabled and s.gap_filter_max_f == -4
-    assert cfg.risk.per_fire_contracts == 500           # PRECOMMIT position limits
-    assert cfg.risk.per_city_day_contracts == 500
+    assert s.gap_filter_max_f == -4                     # when enabled, the ceiling is frozen
+    assert s.gap_filter_enabled is False                # SUPERSEDED: pilot is unfiltered
+    assert cfg.risk.per_fire_contracts == 50            # SUPERSEDED: PRECOMMIT's 500 is the
+                                                        # scale target, gated on booklog
+    assert cfg.risk.per_city_day_contracts == 500       # PRECOMMIT, unchanged
     k = cfg.kill_switch
     assert (k.stop_trading_below, k.halve_size_below, k.consecutive_weeks) == (0.20, 0.24, 2)
     assert k.baseline_weekly == (0.26, 0.32, 0.31, 0.29, 0.27, 0.27, 0.32, 0.30, 0.29)

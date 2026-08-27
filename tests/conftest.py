@@ -20,6 +20,22 @@ def cfg():
 
 
 @pytest.fixture(scope="session")
+def gap_cfg(cfg):
+    """PRECOMMIT's original starting config: the gap-filtered rule at cap 500.
+
+    Superseded as the pilot on 2026-08-27 (PRECOMMIT addendum A8) but still the config
+    whose fire set the research record pins, so the regression tests name it explicitly
+    instead of inheriting whatever the shipped default happens to be.
+    """
+    import dataclasses
+    return dataclasses.replace(
+        cfg,
+        signal=dataclasses.replace(cfg.signal, gap_filter_enabled=True),
+        risk=dataclasses.replace(cfg.risk, per_fire_contracts=500,
+                                 daily_loss_breaker_usd=700.0))
+
+
+@pytest.fixture(scope="session")
 def research():
     if not os.path.isdir(RESEARCH):
         pytest.skip(f"research repo not found at {RESEARCH}")

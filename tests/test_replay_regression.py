@@ -123,13 +123,13 @@ def test_gap_filtered_set_size():
 
 
 @pytest.mark.parametrize("ticker", SENTINEL_TICKERS)
-def test_no_metar_fires_are_blocked_by_the_shipped_default(cfg, ticker):
-    """A fire with no METAR published yet has no gap to compare. The shipped config
+def test_no_metar_fires_are_blocked_by_the_gap_filter(gap_cfg, ticker):
+    """A fire with no METAR published yet has no gap to compare. The gap-filtered config
     refuses it (hcdecide.py behaviour); flipping gap_filter_requires_metar re-admits it,
     which is the 38-vs-35 decision."""
     series = ticker.split("-")[0]
     day = day_of(ticker)
-    found = [(s, m) for s, m in replay.replay_range(cfg, day, day, series_filter=(series,))
+    found = [(s, m) for s, m in replay.replay_range(gap_cfg, day, day, series_filter=(series,))
              if s.ticker == ticker]
     assert found, f"{ticker} did not fire in replay"
     sig, market = found[0]
@@ -137,7 +137,7 @@ def test_no_metar_fires_are_blocked_by_the_shipped_default(cfg, ticker):
     assert not sig.tradeable and "no_metar_published_at_fire" in sig.blocked_by
     assert (market["result"] == "yes") == (sig.side == "yes")     # it would have won
 
-    permissive = variant(cfg, gap_filter_requires_metar=False)
+    permissive = variant(gap_cfg, gap_filter_requires_metar=False)
     sig2 = [s for s, _m in replay.replay_range(permissive, day, day, series_filter=(series,))
             if s.ticker == ticker][0]
     assert "no_metar_published_at_fire" not in sig2.blocked_by
@@ -148,7 +148,7 @@ def test_no_metar_fires_are_blocked_by_the_shipped_default(cfg, ticker):
 
 
 @pytest.mark.parametrize("i", range(35 if FULL else 6))
-def test_replay_reproduces_research_fire(cfg, i):
+def test_replay_reproduces_research_fire(gap_cfg, i):
     """Fire minute, entry cost and metar_gap must match the research record exactly.
 
     Six by default; WX_FULL_REPLAY=1 runs all 38 (slower, fetches the 1-minute archive).
@@ -157,7 +157,7 @@ def test_replay_reproduces_research_fire(cfg, i):
     ticker = row["tk"]
     series = ticker.split("-")[0]
     day = day_of(ticker)
-    found = [(s, m) for s, m in replay.replay_range(cfg, day, day, series_filter=(series,))
+    found = [(s, m) for s, m in replay.replay_range(gap_cfg, day, day, series_filter=(series,))
              if s.ticker == ticker]
     assert found, f"{ticker} did not fire in replay"
     sig, _market = found[0]
@@ -189,10 +189,10 @@ def gap_filtered_trades(cap: int, include_sentinel: bool = False) -> list[Trade]
     (True, 38, 1.45, 43.20, 346.86, 2710.97),    # sep.json reading, "38 trades" [2716.30]
     (False, 35, 1.45, 46.33, 346.86, 2654.28),   # hcdecide.py reading, shipped [2659.17]
 ])
-def test_pnl_matches_research_for_the_starting_config(cfg, include_sentinel, n, lo, med, hi, net):
+def test_pnl_matches_research_for_the_starting_config(gap_cfg, include_sentinel, n, lo, med, hi, net):
     """Per-trade P&L of the frozen starting config at the PRECOMMIT cap of 500, in the
     research scripts' own arithmetic (research fill sizes, ceil-rounded 7% fee)."""
-    trades = gap_filtered_trades(cfg.risk.per_fire_contracts, include_sentinel)
+    trades = gap_filtered_trades(gap_cfg.risk.per_fire_contracts, include_sentinel)
     nets = sorted(round(t.net, 2) for t in trades)
     assert len(trades) == n
     assert nets[0] == lo                         # smallest winner: 2 contracts at 26c
@@ -205,9 +205,9 @@ def test_pnl_matches_research_for_the_starting_config(cfg, include_sentinel, n, 
     assert tot["net"] == pytest.approx(net, abs=0.02)
 
 
-def test_every_entry_cost_inside_the_ceiling(cfg):
+def test_every_entry_cost_inside_the_ceiling(gap_cfg):
     for r in gap_filtered_fixture(include_sentinel=True):
-        assert 0 < r["cost_c"] < cfg.signal.entry_cost_max_cents
+        assert 0 < r["cost_c"] < gap_cfg.signal.entry_cost_max_cents
 
 
 def test_contracts_are_whole_numbers():
@@ -244,8 +244,8 @@ HAND = [
 
 
 @pytest.mark.parametrize("ticker,fire_ts,cost,gap,won,size,net", HAND)
-def test_hand_reconciled_trade(cfg, ticker, fire_ts, cost, gap, won, size, net):
-    unfiltered = variant(cfg, gap_filter_enabled=False)
+def test_hand_reconciled_trade(gap_cfg, ticker, fire_ts, cost, gap, won, size, net):
+    unfiltered = variant(gap_cfg, gap_filter_enabled=False)
     series = ticker.split("-")[0]
     day = day_of(ticker)
     found = [(s, m) for s, m in replay.replay_range(unfiltered, day, day, series_filter=(series,))
@@ -258,6 +258,6 @@ def test_hand_reconciled_trade(cfg, ticker, fire_ts, cost, gap, won, size, net):
     assert ((market["result"] == "yes") == (sig.side == "yes")) is won
     assert round(Trade(ticker, size, cost, won).net, 2) == net
     # and the frozen starting config must skip both: gap > -4
-    blocked = replay.replay_range(cfg, day, day, series_filter=(series,))
+    blocked = replay.replay_range(gap_cfg, day, day, series_filter=(series,))
     hit = [s for s, _m in blocked if s.ticker == ticker]
     assert hit and not hit[0].tradeable and any(b.startswith("metar_gap") for b in hit[0].blocked_by)

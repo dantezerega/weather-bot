@@ -98,33 +98,33 @@ def test_entry_cost_ceiling_blocks_but_still_reports(cfg):
     assert any(b.startswith("entry_cost") for b in sig.blocked_by)
 
 
-def test_gap_filter_blocks_when_metar_close(cfg):
+def test_gap_filter_blocks_when_metar_close(gap_cfg):
     """metar_gap = published METAR max - threshold; the starting config trades only
     gap <= -4 (PRECOMMIT)."""
     vals = [85] * 10 + [92] * 3
     hot_metar = obs([90], source="iem_metar", start=T0 - dt.timedelta(minutes=30))
     w = ObsWindow("MIA", T0 + dt.timedelta(hours=6), obs(vals), hot_metar)
-    sig = evaluate(w, market(Strike("range", 88, 90)), cfg)     # threshold 91, gap = -1
+    sig = evaluate(w, market(Strike("range", 88, 90)), gap_cfg)     # threshold 91, gap = -1
     assert sig is not None and not sig.tradeable
     assert sig.metar_gap == -1
     assert any(b.startswith("metar_gap") for b in sig.blocked_by)
 
 
-def test_gap_filter_allows_cold_metar(cfg):
+def test_gap_filter_allows_cold_metar(gap_cfg):
     vals = [85] * 10 + [92] * 3
     cold = obs([85], source="iem_metar", start=T0 - dt.timedelta(minutes=30))
     w = ObsWindow("MIA", T0 + dt.timedelta(hours=6), obs(vals), cold)
-    sig = evaluate(w, market(Strike("range", 88, 90)), cfg)     # threshold 91, gap = -6
+    sig = evaluate(w, market(Strike("range", 88, 90)), gap_cfg)     # threshold 91, gap = -6
     assert sig is not None and sig.tradeable and sig.metar_gap == -6
 
 
-def test_metar_not_yet_disseminated_is_invisible(cfg):
+def test_metar_not_yet_disseminated_is_invisible(gap_cfg):
     """A METAR valid 2 minutes before the fire is not readable yet: DISS = 300s."""
     vals = [85] * 10 + [92] * 3
     fire = T0 + dt.timedelta(minutes=12)
     late = obs([90], source="iem_metar", start=fire - dt.timedelta(minutes=2), lag_s=300)
     w = ObsWindow("MIA", T0 + dt.timedelta(hours=6), obs(vals), late)
-    sig = evaluate(w, market(Strike("range", 88, 90)), cfg)
+    sig = evaluate(w, market(Strike("range", 88, 90)), gap_cfg)
     assert sig is not None and sig.metar_gap is None
     assert "no_metar_published_at_fire" in sig.blocked_by
 

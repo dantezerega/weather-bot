@@ -194,3 +194,59 @@ reconstructed.
 - **Daily loss breaker** $700 (two full losses at a 65c entry, cap 500); **daily notional**
   $1,500. Neither is in the original text. While the breaker is fed capital committed today
   rather than realised P&L, $700 always binds before $1,500.
+
+## A8. The starting configuration is superseded  (2026-08-27)
+
+PRECOMMIT starts at the gap-filtered rule, cap 500, justified explicitly as size and not
+statistics: **"$500 of peak capital instead of $2,400."** That reasoning is unchanged and
+is what supersedes it -- the same argument now points somewhere else.
+
+Measured by `tools/economics.py` on the current fire set (fire-time volume, whole
+contracts, local city days):
+
+| pilot candidate | fires | errors | peak capital | net | ROC | worst portfolio day |
+|---|---|---|---|---|---|---|
+| gap-filtered, cap 500 (PRECOMMIT) | 33 | 0 | **$450** | $2,285 | 508% | +$4 (no losing day) |
+| unfiltered, cap 25 | 400 | 43 | $191 | $2,787 | 1,458% | −$21 |
+| **unfiltered, cap 50** | **400** | **43** | **$369** | **$5,093** | **1,380%** | **−$41** |
+| unfiltered, cap 100 | 400 | 43 | $724 | $8,855 | 1,222% | −$82 |
+
+At cap 50 the unfiltered rule risks **less** peak capital than the gap-filtered config at
+cap 500 ($369 vs $450), while producing **12x the fires** (400 vs 33), **43 observed errors
+instead of 0**, and more than twice the net. Every axis the pilot exists to serve moves the
+same way, and the config being exercised becomes the one actually intended for trading
+rather than a 32-trade subset never claimed to be better.
+
+The gap filter's case had also weakened twice since it was written: 0/38 became 0/32 against
+a ~10% base rate (`tools/gap_stats.py`), and its economics moved 14% on a correction the
+424-fire set absorbed entirely (1,073% -> 1,068% ROC).
+
+**Changed in `config.yaml`:** `gap_filter_enabled: false`, `per_fire_contracts: 50`.
+PRECOMMIT's 500 is retained as the scale target, gated as before on two weeks of booklog
+depth. One line reverts either.
+
+## A9. Portfolio-day risk, and two limits that were calibrated wrong
+
+The per-city-day cap bounds one city. Nothing bounded a bad day across many, so the
+portfolio day was measured separately (unfiltered, cap 500, 59 trading days):
+
+- worst portfolio day **−$410**, and it was a *single trade in a single city*
+- second worst **−$349 across 7 cities on one day** -- correlated regional weather is real,
+  it is simply not the largest single loss in this sample
+- 7 losing days of 59, totalling −$1,090
+- heaviest day deployed **$2,299**, median $850
+
+Two consequences, both fixed:
+
+1. **`per_day_notional_usd: 1500` would have blocked trades twice in 59 days at cap 500**
+   ($2,299 and $1,556 deployed). It does not bind at the cap-50 pilot ($369 peak), but it
+   must be raised alongside any return to cap 500 -- a "never binds" limit that binds is a
+   silent size cut that looks like a quiet market.
+2. **The loss breaker was calibrated to a cap the pilot no longer runs.** $700 was two full
+   losses at cap 500. At cap 50 it is 17x the worst observed day -- inert. Re-derived to
+   **$200** (~5x the worst day at this cap, ~6 full losses). $700 is recorded for the
+   scale target.
+
+`wxbot/config.py` now refuses to load a configuration where the breaker would trip on two
+ordinary losses at the configured cap, or where the daily notional cap sits below the
+breaker (which would make the breaker dead code).

@@ -15,7 +15,10 @@ signal:
   despike_m: 10             # PRECOMMIT
   haircut_f: 0              # PRECOMMIT
   entry_cost_max_cents: 85  # PRECOMMIT (strict <)
-  gap_filter_enabled: true  # PRECOMMIT (starting config only; NOT shown better than unfiltered)
+  gap_filter_enabled: false # SUPERSEDED 2026-08-27 -- was true. PRECOMMIT's starting config
+                            # was the gap-filtered rule at cap 500; the pilot is now the
+                            # UNFILTERED rule at cap 50, which risks less and learns more.
+                            # See PRECOMMIT.md addendum A8. One line to revert.
   gap_filter_max_f: -4      # PRECOMMIT ("metar_gap <= -4"); hcdecide.py used `gap >= -3 -> skip`
   gap_filter_requires_metar: true   # NOT-IN-PRECOMMIT. hcdecide.py:`if not pub or ...: continue`
                                     # i.e. no METAR visible yet => no trade. Ported as-is.
@@ -26,16 +29,25 @@ signal:
                             # BACKTEST USES FINAL VOLUME = LOOKAHEAD. See PHASE0.md.
 
 risk:
-  per_fire_contracts: 500          # PRECOMMIT (PROVISIONAL - consumed-liquidity proxy)
+  per_fire_contracts: 50           # SUPERSEDED 2026-08-27 -- PRECOMMIT's 500 (PROVISIONAL,
+                                   # consumed-liquidity proxy) is the SCALE TARGET, gated on
+                                   # two weeks of booklog depth. At 50 the unfiltered rule
+                                   # peaks at $369 of capital against the gap-filtered
+                                   # config's $450 at cap 500, with 12x the fires and 43
+                                   # observed errors instead of 0. See PRECOMMIT A8.
   per_city_day_contracts: 500      # PRECOMMIT
-  per_day_notional_usd: 1500       # NOT-IN-PRECOMMIT (set 2026-08-27). ~3x the starting
-                                   # config's $500 peak capital: never binds in normal
+  per_day_notional_usd: 1500       # NOT-IN-PRECOMMIT (set 2026-08-27). ~4x the cap-50
+                                   # pilot's $369 peak capital: never binds in normal
                                    # operation, catches a runaway loop firing repeatedly.
-                                   # null here means "refuse to trade in live mode".
-  daily_loss_breaker_usd: 700      # NOT-IN-PRECOMMIT (set 2026-08-27). Two full losses at
-                                   # a 65c entry and cap 500 (~ -$325 each); the backtest's
-                                   # worst single day was -$410. Trips on something
-                                   # unprecedented, not on ordinary variance.
+                                   # WARNING for scaling: at cap 500 the backtest deployed
+                                   # $2,299 on its heaviest day and $1,556 on another, so
+                                   # this figure WOULD have blocked trades twice in 59 days.
+                                   # Raise it with the cap. null means "refuse to trade".
+  daily_loss_breaker_usd: 200      # RE-DERIVED 2026-08-27 for the cap-50 pilot: ~5x the
+                                   # worst portfolio day in the backtest at this cap (-$41)
+                                   # and ~6 full losses. $700 was the cap-500 figure (two
+                                   # full losses at a 65c entry, against a -$410 worst day)
+                                   # and must be restored with the cap when scaling.
                                    # Phase 0 feeds it capital committed today, not realised
                                    # P&L -- nothing ingests settlements yet.
   max_signal_age_s: 120            # NOT-IN-PRECOMMIT. Refuse to send on a stale fire.

@@ -258,3 +258,18 @@ def validate(cfg: Config) -> None:
     zoneinfo.ZoneInfo(cfg.get("boundaries", "portfolio_day_tz"))   # assert it resolves
     if k.restore_consecutive_weeks < 1 or k.consecutive_weeks < 1:
         raise ValueError("kill-switch week counts must be >= 1")
+
+    # Portfolio limits have to be consistent with the per-fire cap, or one of them is dead
+    # code. Both of these were live misconfigurations at some point today.
+    r = cfg.risk
+    two_full_losses = 2 * r.per_fire_contracts * 0.65      # a 65c entry, twice, total loss
+    if r.daily_loss_breaker_usd < two_full_losses:
+        raise ValueError(
+            f"daily_loss_breaker_usd {r.daily_loss_breaker_usd} would trip on two ordinary "
+            f"losses at per_fire_contracts={r.per_fire_contracts} (~${two_full_losses:,.0f}). "
+            f"A circuit breaker calibrated to ordinary variance is a stop button.")
+    if r.per_day_notional_usd is not None and r.per_day_notional_usd < r.daily_loss_breaker_usd:
+        raise ValueError(
+            f"per_day_notional_usd {r.per_day_notional_usd} is below daily_loss_breaker_usd "
+            f"{r.daily_loss_breaker_usd}: while the breaker reads committed capital, the "
+            f"notional cap would always bind first and the breaker could never fire.")
