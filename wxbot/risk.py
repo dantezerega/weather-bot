@@ -44,6 +44,17 @@ different rule watching a feed Kalshi already prices. Its fire log tests plumbin
 carries no information about whether the edge is being competed away."""
 
 
+def day_of_ticker(ticker: str) -> str | None:
+    """`KXHIGHNY-26AUG27-B80.5` -> '2026-08-27'. Every market belongs to one calendar day."""
+    parts = ticker.split("-")
+    if len(parts) < 2:
+        return None
+    try:
+        return dt.datetime.strptime(parts[1], "%y%b%d").date().isoformat()
+    except ValueError:
+        return None
+
+
 def week_block(anchor: dt.date, day: dt.date) -> int:
     """Index of the 7-day block containing `day`, counting from `anchor`.
 
@@ -102,11 +113,14 @@ def weekly_sleeping_fractions(store: Store, as_of: dt.datetime, weeks: int,
 
 
 class RiskLayer:
-    def __init__(self, cfg: Config, store: Store, mode: str | None = None) -> None:
+    def __init__(self, cfg: Config, store: Store, mode: str | None = None,
+                 client=None) -> None:
         self.cfg = cfg
         self.store = store
         self.mode = mode or cfg.mode
         self.micro = self.mode == "micro_pilot"
+        self.client = client            # optional: lets the breaker read realised P&L
+        self._pnl_cache: tuple[float, str, float] | None = None   # (fetched_at, day, loss)
 
     # ------------------------------------------------------------------ caps
     def _per_fire_cap(self) -> int:
@@ -165,12 +179,43 @@ class RiskLayer:
             reasons.append("kill_switch_insufficient_history(0w)")
         return self.LEVEL_MULTIPLIER[level], tuple(reasons)
 
-    def worst_case_day_loss(self, portfolio_day: str) -> float:
-        """Phase 0 breaker input: capital committed today, which is the most that day can
-        lose (binary contracts are worth 0 or 1). Replace with realised P&L once
-        settlement ingestion lands in Phase 2 -- until then this is the conservative side."""
-        modes = ("micro_pilot",) if self.micro else ("micro_pilot", "live")
-        return self.store.day_notional(portfolio_day, modes)
+    def realised_day_loss(self, portfolio_day: str, ttl_s: float = 60.0) -> tuple[float, str]:
+        """Realised loss today, read from the exchange. Returns (loss_usd, source).
+
+        Kalshi reports realised P&L per market, and every market belongs to exactly one
+        calendar day (`KXHIGHNY-26AUG27-B80.5`), so today's markets are today's realised
+        P&L -- no settlement ingestion pipeline required. Losses are returned positive.
+
+        When the exchange cannot be reached the breaker degrades to committed capital and
+        says so, because a breaker that silently reads a different statistic than it was
+        calibrated on is worse than no breaker: at the cap-50 pilot, committed capital
+        reaches $369 on a day whose worst realised loss is $41, so a $200 threshold on the
+        proxy would have halted trading on 18 of 59 days with the strategy working.
+        """
+        import time as _time
+        if self._pnl_cache and self._pnl_cache[1] == portfolio_day \
+                and _time.time() - self._pnl_cache[0] < ttl_s:
+            return self._pnl_cache[2], "exchange(cached)"
+        if self.client is None:
+            modes = ("micro_pilot",) if self.micro else ("micro_pilot", "live")
+            return self.store.day_notional(portfolio_day, modes), "committed_capital(no client)"
+        try:
+            positions = self.client.positions()
+        except Exception as e:                                   # noqa: BLE001
+            modes = ("micro_pilot",) if self.micro else ("micro_pilot", "live")
+            return (self.store.day_notional(portfolio_day, modes),
+                    f"committed_capital(exchange unreachable: {type(e).__name__})")
+        total = 0.0
+        for p in positions:
+            ticker = p.get("ticker", "")
+            if day_of_ticker(ticker) != portfolio_day:
+                continue
+            raw = p.get("realized_pnl_dollars")
+            pnl = float(raw) if raw is not None else float(p.get("realized_pnl") or 0) / 100.0
+            total += pnl
+        loss = max(0.0, -total)
+        self._pnl_cache = (_time.time(), portfolio_day, loss)
+        return loss, "exchange"
 
     # ------------------------------------------------------------------ gate
     def approve(self, sig: Signal, as_of: dt.datetime | None = None) -> RiskDecision:
@@ -225,9 +270,11 @@ class RiskLayer:
                     reasons.append(f"notional_room ${room_usd:,.2f} -> {by_usd} contracts")
                 contracts = min(contracts, by_usd)
 
-        loss = self.worst_case_day_loss(portfolio_day)
+        loss, source = self.realised_day_loss(portfolio_day)
+        reasons.append(f"day_loss=${loss:,.2f} via {source}")
         if loss >= r.daily_loss_breaker_usd:
-            refuse.append(f"daily_loss_breaker ${loss:,.2f} >= ${r.daily_loss_breaker_usd:,.2f}")
+            refuse.append(f"daily_loss_breaker ${loss:,.2f} >= ${r.daily_loss_breaker_usd:,.2f} "
+                          f"({source})")
 
         if contracts <= 0 and not refuse:
             refuse.append("size_capped_to_zero")

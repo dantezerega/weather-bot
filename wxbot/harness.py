@@ -39,7 +39,7 @@ class Harness:
         self.stations = tuple(sta for sta, _tz in cfg.cities.values())
         self.feed = feed or build_feed(cfg, self.stations)
         self.client = client or KalshiClient.from_config(cfg, trading=(self.mode == "micro_pilot"))
-        self.risk = RiskLayer(cfg, self.store, self.mode)
+        self.risk = RiskLayer(cfg, self.store, self.mode, client=self.client)
         self.obs = ObsStore()
         self.high_rate_source = cfg.get("feeds", "high_rate_source", default="iem_1min")
         self.workers = int(cfg.get("feeds", "sweep_workers", default=6))

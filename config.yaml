@@ -44,12 +44,18 @@ risk:
                                    # this figure WOULD have blocked trades twice in 59 days.
                                    # Raise it with the cap. null means "refuse to trade".
   daily_loss_breaker_usd: 200      # RE-DERIVED 2026-08-27 for the cap-50 pilot: ~5x the
-                                   # worst portfolio day in the backtest at this cap (-$41)
-                                   # and ~6 full losses. $700 was the cap-500 figure (two
-                                   # full losses at a 65c entry, against a -$410 worst day)
-                                   # and must be restored with the cap when scaling.
-                                   # Phase 0 feeds it capital committed today, not realised
-                                   # P&L -- nothing ingests settlements yet.
+                                   # worst portfolio day measured natively at this cap
+                                   # (-$41 on 2026-07-19; only 2 losing days in 59, -$45
+                                   # total). $700 was the cap-500 figure (two full losses
+                                   # at a 65c entry, against a -$410 worst day) and must be
+                                   # restored with the cap when scaling.
+                                   # READS REALISED P&L from Kalshi (realised_pnl per
+                                   # market, attributed by the market's own date). It
+                                   # degrades to committed capital only when the exchange
+                                   # is unreachable, and says so in the refusal: at cap 50
+                                   # committed capital reaches $369 on a day whose worst
+                                   # realised loss is $41, so $200 against the proxy would
+                                   # have halted 18 of 59 days with nothing wrong.
   max_signal_age_s: 120            # NOT-IN-PRECOMMIT. Refuse to send on a stale fire.
   micro_pilot:
     per_fire_contracts: 5          # spec Phase 0.4

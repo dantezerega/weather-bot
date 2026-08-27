@@ -363,3 +363,76 @@ def test_kill_switch_weeks_are_anchored_blocks_not_trailing_windows(cfg, store):
     fr = weekly_sleeping_fractions(store, as_of, 2, modes=("micro_pilot",),
                                    anchor=cfg.kill_switch.week_anchor)
     assert fr == [None, None]
+
+
+# ------------------------------------------------------------------ loss breaker input
+
+class PnlClient:
+    """Kalshi positions with realised P&L, in the two shapes the API has used."""
+
+    def __init__(self, pnl_by_ticker, dollars=True, fail=False):
+        self.pnl = pnl_by_ticker
+        self.dollars = dollars
+        self.fail = fail
+
+    def positions(self, limit=200):
+        if self.fail:
+            raise ConnectionError("exchange unreachable")
+        out = []
+        for tk, v in self.pnl.items():
+            out.append({"ticker": tk, "realized_pnl_dollars": v} if self.dollars
+                       else {"ticker": tk, "realized_pnl": int(round(v * 100))})
+        return out
+
+
+def test_day_of_ticker():
+    from wxbot.risk import day_of_ticker
+    assert day_of_ticker("KXHIGHNY-26AUG27-B80.5") == "2026-08-27"
+    assert day_of_ticker("KXHIGHTMIN-26JUL08-T78") == "2026-07-08"
+    assert day_of_ticker("nonsense") is None
+
+
+@pytest.mark.parametrize("dollars", [True, False])
+def test_breaker_reads_realised_pnl_not_committed_capital(cfg, store, dollars):
+    """The breaker is calibrated on realised loss (worst day -$41 at cap 50). Committed
+    capital reaches $369 on a good day; reading that instead halts a working strategy."""
+    client = PnlClient({"KXHIGHNY-26AUG20-B80.5": -210.0,
+                        "KXHIGHMIA-26AUG20-T90": +50.0}, dollars=dollars)
+    r = RiskLayer(cfg, store, "live", client=client)
+    loss, source = r.realised_day_loss("2026-08-20")
+    assert loss == pytest.approx(160.0) and source == "exchange"
+    assert r.realised_day_loss("2026-08-20")[1] == "exchange(cached)"
+
+
+def test_breaker_ignores_other_days_markets(cfg, store):
+    client = PnlClient({"KXHIGHNY-26AUG19-B80.5": -500.0})     # yesterday's market
+    r = RiskLayer(cfg, store, "live", client=client)
+    assert r.realised_day_loss("2026-08-20")[0] == 0.0
+
+
+def test_breaker_trips_on_realised_loss(cfg, store):
+    client = PnlClient({"KXHIGHNY-26AUG20-B80.5": -250.0})
+    r = RiskLayer(cfg, store, "live", client=client)
+    d = r.approve(signal(), as_of=T)
+    assert not d.approved and any("daily_loss_breaker" in x for x in d.reasons)
+
+
+def test_heavy_but_profitable_day_does_not_trip_the_breaker(cfg, store):
+    """$292 of capital committed on a winning day must not read as a $292 loss -- under
+    the old committed-capital input that alone would have breached the $200 breaker."""
+    client = PnlClient({"KXHIGHNY-26AUG20-B80.5": +80.0})
+    r = RiskLayer(cfg, store, "live", client=client)
+    sig = signal(cost=65.0)
+    sid = store.record_signal(sig, "live", cfg.sha256, None)
+    intent(store, cfg, "heavy", sid, sig, 450, 65.0, "live")     # $292 committed
+    d = r.approve(signal(ticker="KXHIGHNY-26AUG20-B88.5", cost=65.0), as_of=T)
+    assert d.approved
+    assert any("via exchange" in x for x in d.reasons)
+
+
+def test_breaker_degrades_loudly_when_the_exchange_is_unreachable(cfg, store):
+    r = RiskLayer(cfg, store, "live", client=PnlClient({}, fail=True))
+    loss, source = r.realised_day_loss("2026-08-20")
+    assert source.startswith("committed_capital(exchange unreachable")
+    d = r.approve(signal(), as_of=T)
+    assert any("committed_capital" in x for x in d.reasons)

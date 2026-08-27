@@ -60,18 +60,20 @@ def load_books(days: int) -> dict[str, list[tuple[int, list, list]]]:
     return out, files
 
 
-def resting_at_or_better(levels: list, side: str, cost_cents: float) -> float:
-    """Contracts resting that we could have lifted at our price or better.
+def offer_levels(yes_levels: list, no_levels: list, side: str) -> list:
+    """The side of the book we would have to lift.
 
-    Buying YES at `cost` takes offers, and Kalshi quotes offers as NO bids: a NO bid at p
-    is a YES offer at 1-p. Buying NO is the mirror.
+    Kalshi quotes both sides as bids. A NO bid at p is a YES offer at 1-p, and a YES bid at
+    p is a NO offer at 1-p -- so buying YES lifts the `no` array and buying NO lifts the
+    `yes` array. Once the right array is chosen the price arithmetic is the same for both.
     """
-    total = 0.0
-    for p, q in levels:
-        price_cents = (1.0 - float(p)) * 100 if side == "yes" else (1.0 - float(p)) * 100
-        if price_cents <= cost_cents + 1e-9:
-            total += float(q)
-    return total
+    return no_levels if side == "yes" else yes_levels
+
+
+def resting_at_or_better(levels: list, cost_cents: float) -> float:
+    """Contracts resting at our price or better on the side we would lift."""
+    return sum(float(q) for p, q in levels
+               if (1.0 - float(p)) * 100 <= cost_cents + 1e-9)
 
 
 def main() -> int:
@@ -113,9 +115,9 @@ def main() -> int:
         if not before:
             continue
         t, yes_levels, no_levels = before[-1]
-        levels = no_levels if sig.side == "yes" else yes_levels
+        levels = offer_levels(yes_levels, no_levels, sig.side)
         rows.append({"ticker": sig.ticker, "won": won, "cost_c": sig.entry_cost_cents,
-                     "resting": resting_at_or_better(levels, sig.side, sig.entry_cost_cents),
+                     "resting": resting_at_or_better(levels, sig.entry_cost_cents),
                      "book_age_s": ts - t})
     if not rows:
         print("no fire had a book snapshot before it; nothing to say.")

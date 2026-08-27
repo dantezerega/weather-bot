@@ -250,3 +250,31 @@ Two consequences, both fixed:
 `wxbot/config.py` now refuses to load a configuration where the breaker would trip on two
 ordinary losses at the configured cap, or where the daily notional cap sits below the
 breaker (which would make the breaker dead code).
+
+## A10. Two risk numbers re-derived natively at the pilot's own cap  (2026-08-27)
+
+**The loss breaker was calibrated against a statistic it does not read.** $200 came from
+the worst portfolio day at cap 50 (-$41, measured natively at that cap: only 2 losing days
+in 59, -$45 in total). But the Phase 0 breaker input was *capital committed today*, which
+at cap 50 runs to a median $148 and a maximum $369 -- on winning days. A $200 threshold
+against that proxy would have halted trading on **18 of 59 days** with the strategy working
+perfectly.
+
+Fixed by changing the input, not the threshold: the breaker now reads **realised P&L from
+Kalshi's positions endpoint**, attributed to the day by the market's own ticker date
+(`KXHIGHNY-26AUG27-B80.5` is 2026-08-27's market and nothing else's). No settlement
+ingestion pipeline was needed for this after all. When the exchange is unreachable it
+degrades to committed capital and says so in the refusal reason, because a breaker silently
+reading a different statistic than it was calibrated on is worse than no breaker.
+
+**Depth at the new cap is now load-bearing.** At cap 500 the cap itself was the binding
+constraint on 39% of fires; at cap 50 it binds on **76%**, so the backtest now assumes 50
+contracts were reliably available at the touch on three quarters of fires. By the print
+proxy: 50 available on 76% of fires, 25 on 84%, 500 on 39%. The 96 fires where the proxy
+could not supply even 50 contracts (median 14) contained **zero losers** and $815 of the
+$5,093 net.
+
+That is a floor, not the book. `tools/depth_at_cap.py` asks booklog directly -- at the fire
+minute, was the cap resting at our price -- and refuses to answer on under two weeks of
+data. It is the same gate as the adverse-selection question and it is the more important
+one: if 50 was not there, the strategy does not work at any size.

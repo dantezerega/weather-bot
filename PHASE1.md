@@ -131,6 +131,22 @@ blocked trades twice in 59 days at cap 500, and the loss breaker was set for a c
 pilot no longer runs (now $200, with $700 recorded for the scale target). `config.py`
 refuses to load a configuration where either limit is dead code.
 
+## Risk numbers re-derived at the pilot's own cap
+
+The loss breaker read *committed capital*; it was calibrated on *realised loss*. At cap 50
+those differ by an order of magnitude -- committed capital runs to $369 on a winning day
+against a worst realised loss of $41 -- so the $200 threshold would have halted trading on
+18 of 59 days with nothing wrong. The input is fixed rather than the number: the breaker now
+reads realised P&L from Kalshi's positions endpoint, attributed by the market's own ticker
+date, and degrades loudly to committed capital only when the exchange is unreachable.
+Worst-day and losing-day series are now measured natively at cap 50, not scaled from cap
+500: -$41 worst day, 2 losing days of 59, -$45 total.
+
+The cap-50 depth assumption is the new load-bearing one. The cap binds on 76% of fires
+(against 39% at cap 500), so the backtest assumes 50 contracts were at the touch on three
+quarters of them. `tools/depth_at_cap.py` puts that question to booklog directly and
+refuses to answer on under two weeks.
+
 ## Queued, blocked on wall-clock
 
 - `tools/adverse_selection.py` — re-asks "losers offered 27x more size than winners"
@@ -139,8 +155,11 @@ refuses to load a configuration where either limit is dead code.
   load-bearing: it justifies the cap structure, and it is the finding a writeup would lead
   with. If 27x survives on resting depth it is a strong result; if it does not, the cap
   structure needs rethinking before scaling past the starting config.
+- `tools/depth_at_cap.py` — was the cap resting at our price at the fire minute? The cap
+  binds on 76% of fires now, so this gates the size assumption entirely.
 - Nightly reconciliation daemon (Phase 2) — not started.
-- Settlement ingestion, which the loss breaker and the reconciler both want.
+- Settlement ingestion for the reconciler. The loss breaker no longer needs it: realised
+  P&L comes straight off the positions endpoint.
 
 ## The calendar
 
