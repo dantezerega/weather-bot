@@ -105,7 +105,7 @@ class ExecutionDrill:
 
         if self.dry_run:
             req = self.client.create_order(ticker, "yes", self.contracts, price, coid,
-                                           time_in_force="good_till_cancelled",
+                                           time_in_force="good_till_canceled",
                                            dry_run=True)["dry_run"]
             self.store.update_drill(coid, status="dry_run")
             self.log.note(f"drill dry-run {coid} {self.contracts}@{price}c", request=req)
@@ -115,7 +115,7 @@ class ExecutionDrill:
         self.store.update_drill(coid, status="sent", sent_time=sent)
         try:
             resp = self.client.create_order(ticker, "yes", self.contracts, price, coid,
-                                            time_in_force="good_till_cancelled")
+                                            time_in_force="good_till_canceled")
         except KalshiError as e:
             ack = now_utc()
             self.store.update_drill(coid, status="rejected", ack_time=ack,
@@ -127,7 +127,7 @@ class ExecutionDrill:
         ack = now_utc()
         order = resp.get("order", resp)
         oid = order.get("order_id")
-        filled = float(order.get("taker_fill_count") or order.get("filled_count") or 0)
+        filled = float(order.get("fill_count") or order.get("taker_fill_count") or 0)
         self.store.update_drill(coid, status="resting", ack_time=ack, exchange_order_id=oid,
                                 filled_contracts=filled)
         rec.update({"status": "resting", "order_id": oid, "filled": filled,

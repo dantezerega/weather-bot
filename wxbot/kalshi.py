@@ -26,6 +26,7 @@ from .strikes import parse_strike
 from .util import now_utc, parse_utc
 
 DEFAULT_BASE = "https://api.elections.kalshi.com/trade-api/v2"
+ORDERS_PATH = "/portfolio/events/orders"     # v1 /portfolio/orders returns HTTP 410
 UA = "kalshi-wx-nowcast/0.1 (phase0)"
 
 
@@ -200,26 +201,52 @@ class KalshiClient:
                      client_order_id: str, action: str = "buy",
                      time_in_force: str = "immediate_or_cancel",
                      dry_run: bool = False, reveal_signature: bool = False) -> dict:
-        """Limit order at the touch, immediate-or-cancel by default. No chasing: if the
-        touch moved, the opportunity is gone (spec: 'Do not build ... retry-until-filled').
+        """Place an order through the v2 endpoint.
 
-        `time_in_force` is only ever overridden by the signer walkthrough, which needs a
-        resting order it can cancel.
+        `POST /portfolio/orders` returns HTTP 410 `deprecated_v1_order_endpoint`; the live
+        endpoint is `POST /portfolio/events/orders` and its contract is materially
+        different, so this is not a path rename:
+
+        * `side` is **bid/ask on the YES leg**, not yes/no. Buying NO is selling YES, so
+          our "no" becomes `ask` and its price is the YES price, 1 - our cost.
+        * `count` and `price` are fixed-point *strings* in contracts and **dollars**
+          ("1.00", "0.0100"), not integers and cents.
+        * `self_trade_prevention_type` is required.
+        * The GTC spelling is `good_till_canceled`, one L.
+
+        `client_order_id` survives into v2, so idempotency is unchanged.
         """
-        body = {"ticker": ticker, "action": action, "side": side, "count": int(count),
-                "type": "limit", "time_in_force": time_in_force,
-                "client_order_id": client_order_id,
-                ("yes_price" if side == "yes" else "no_price"): int(price_cents)}
+        if side not in ("yes", "no"):
+            raise ValueError(f"side must be 'yes' or 'no', got {side!r}")
+        if action != "buy":
+            raise ValueError("only buying is implemented; selling is not part of the strategy")
+        tif = {"good_till_cancelled": "good_till_canceled"}.get(time_in_force, time_in_force)
+        if tif not in ("fill_or_kill", "good_till_canceled", "immediate_or_cancel"):
+            raise ValueError(f"unsupported time_in_force {time_in_force!r}")
+        # Buying NO at c cents == selling YES at (100 - c) cents.
+        yes_side = "bid" if side == "yes" else "ask"
+        yes_price_cents = price_cents if side == "yes" else 100 - price_cents
+        body = {"ticker": ticker, "side": yes_side,
+                "count": f"{int(count)}.00", "price": f"{yes_price_cents / 100:.4f}",
+                "time_in_force": tif, "self_trade_prevention_type": "taker_at_cross",
+                "client_order_id": client_order_id}
         if dry_run:
-            return {"dry_run": self.build_request("POST", "/portfolio/orders", body=body,
+            return {"dry_run": self.build_request("POST", ORDERS_PATH, body=body,
                                                   reveal_signature=reveal_signature)}
-        return self._request("POST", "/portfolio/orders", body=body)
+        return self._request("POST", ORDERS_PATH, body=body)
 
     def cancel_order(self, order_id: str) -> dict:
-        return self._request("DELETE", f"/portfolio/orders/{order_id}")
+        return self._request("DELETE", f"{ORDERS_PATH}/{order_id}")
 
     def get_order(self, order_id: str) -> dict:
-        return self._request("GET", f"/portfolio/orders/{order_id}")
+        """v2 does not document a single-order read; fall back to the v1 path, which is
+        still live for reads (only the order POST returns 410)."""
+        try:
+            return self._request("GET", f"{ORDERS_PATH}/{order_id}")
+        except KalshiError as e:
+            if e.status in (404, 405, 410):
+                return self._request("GET", f"/portfolio/orders/{order_id}")
+            raise
 
     def orders(self, ticker: str | None = None, status: str | None = None,
                limit: int = 100) -> list[dict]:

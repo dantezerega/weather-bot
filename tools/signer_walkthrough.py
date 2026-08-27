@@ -34,12 +34,18 @@ from wxbot.store import Store, client_order_id              # noqa: E402
 from wxbot.util import now_utc                              # noqa: E402
 
 
+NO_PAUSE = False
+
+
 def pause(step: str) -> None:
     print(f"\n--- {step}")
+    if NO_PAUSE:
+        print("    (--no-pause: running)")
+        return
     try:
         input("    press enter to run, ctrl-c to stop: ")
     except EOFError:
-        raise SystemExit("not a terminal; run this interactively")
+        raise SystemExit("not a terminal; run with --no-pause, or run this interactively")
 
 
 def show(label: str, obj) -> None:
@@ -53,7 +59,12 @@ def main() -> int:
     ap.add_argument("--config", default="config.yaml")
     ap.add_argument("--demo", action="store_true",
                     help="run against the demo exchange with demo credentials")
+    ap.add_argument("--no-pause", action="store_true",
+                    help="run every step without waiting -- only with an explicit "
+                         "instruction to place the order unattended")
     a = ap.parse_args()
+    global NO_PAUSE
+    NO_PAUSE = a.no_pause
 
     cfg = cfgmod.load(a.config)
     try:
@@ -87,7 +98,7 @@ def main() -> int:
     print(f"    client_order_id: {coid}")
 
     pause(f"STEP 2  place 1 contract, resting (GTC), at {a.price}c")
-    resp = client.create_order(a.ticker, "yes", 1, a.price, coid, time_in_force="good_till_cancelled")
+    resp = client.create_order(a.ticker, "yes", 1, a.price, coid, time_in_force="good_till_canceled")
     show("create_order", resp)
     order = resp.get("order", resp)
     oid = order.get("order_id")
@@ -107,7 +118,7 @@ def main() -> int:
     pause("STEP 5  re-send the SAME client_order_id (idempotency)")
     try:
         again = client.create_order(a.ticker, "yes", 1, a.price, coid,
-                                    time_in_force="good_till_cancelled")
+                                    time_in_force="good_till_canceled")
         show("second send", again)
         second = (again.get("order", again) or {}).get("order_id")
         if second and second != oid:

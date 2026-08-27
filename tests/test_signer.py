@@ -66,6 +66,44 @@ def test_signature_is_truncated_unless_asked_for(client):
     assert len(shown["KALSHI-ACCESS-SIGNATURE"]) > 300
 
 
+def test_v2_order_shape(client):
+    """POST /portfolio/orders returns 410 deprecated_v1_order_endpoint. The v2 endpoint is
+    a different contract, not a renamed path: bid/ask on the YES leg, fixed-point strings
+    in dollars, and a required self-trade-prevention field."""
+    out = client.create_order("KXHIGHNY-26AUG27-T80", "yes", 5, 1, "wx-1",
+                              time_in_force="good_till_canceled", dry_run=True)["dry_run"]
+    assert out["url"].endswith("/portfolio/events/orders")
+    assert out["body"] == {"ticker": "KXHIGHNY-26AUG27-T80", "side": "bid", "count": "5.00",
+                           "price": "0.0100", "time_in_force": "good_till_canceled",
+                           "self_trade_prevention_type": "taker_at_cross",
+                           "client_order_id": "wx-1"}
+
+
+def test_buying_no_is_selling_yes(client):
+    """The mapping that is easy to get silently wrong: our 'no' at 40c is an ASK on the
+    YES leg at 60c. Sending 'ask' at 0.40 would be offering YES 20c under the market."""
+    out = client.create_order("KXHIGHNY-26AUG27-T80", "no", 3, 40, "wx-2",
+                              dry_run=True)["dry_run"]
+    assert out["body"]["side"] == "ask"
+    assert out["body"]["price"] == "0.6000"
+    assert out["body"]["count"] == "3.00"
+
+
+def test_gtc_spelling_is_corrected_not_rejected(client):
+    out = client.create_order("T", "yes", 1, 1, "x", time_in_force="good_till_cancelled",
+                              dry_run=True)["dry_run"]
+    assert out["body"]["time_in_force"] == "good_till_canceled"
+
+
+def test_unsupported_order_shapes_are_refused(client):
+    with pytest.raises(ValueError):
+        client.create_order("T", "maybe", 1, 1, "x", dry_run=True)
+    with pytest.raises(ValueError):
+        client.create_order("T", "yes", 1, 1, "x", action="sell", dry_run=True)
+    with pytest.raises(ValueError):
+        client.create_order("T", "yes", 1, 1, "x", time_in_force="until_tuesday", dry_run=True)
+
+
 def test_dry_run_order_is_complete_and_sends_nothing(client, monkeypatch):
     import urllib.request
 
@@ -76,19 +114,20 @@ def test_dry_run_order_is_complete_and_sends_nothing(client, monkeypatch):
     out = client.create_order("KXHIGHNY-26AUG27-T80", "yes", 5, 42, "wx-test-1",
                               dry_run=True)["dry_run"]
     assert out["method"] == "POST"
-    assert out["url"].endswith("/portfolio/orders")
+    assert out["url"].endswith("/portfolio/events/orders")
     assert out["signed"] is True
     body = out["body"]
-    assert body == {"ticker": "KXHIGHNY-26AUG27-T80", "action": "buy", "side": "yes",
-                    "count": 5, "type": "limit", "time_in_force": "immediate_or_cancel",
-                    "client_order_id": "wx-test-1", "yes_price": 42}
+    assert body == {"ticker": "KXHIGHNY-26AUG27-T80", "side": "bid", "count": "5.00",
+                    "price": "0.4200", "time_in_force": "immediate_or_cancel",
+                    "self_trade_prevention_type": "taker_at_cross",
+                    "client_order_id": "wx-test-1"}
     json.dumps(out)                             # must be loggable as-is
 
 
-def test_no_side_is_priced_as_no_price(client):
+def test_no_side_prices_the_yes_leg(client):
     out = client.create_order("KXHIGHNY-26AUG27-T80", "no", 3, 61, "wx-test-2",
                               dry_run=True)["dry_run"]
-    assert out["body"]["no_price"] == 61 and "yes_price" not in out["body"]
+    assert out["body"]["side"] == "ask" and out["body"]["price"] == "0.3900"
 
 
 # ------------------------------------------------------------------ demo separation

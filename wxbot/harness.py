@@ -278,12 +278,15 @@ class Harness:
             return
         ack = now_utc()
         order = resp.get("order", resp)
-        filled = float(order.get("taker_fill_count") or order.get("filled_count") or 0)
+        # v2 shape: fill_count / remaining_count / average_fill_price, all fixed-point
+        # strings in contracts and dollars.
+        filled = float(order.get("fill_count") or order.get("taker_fill_count") or 0)
+        avg = order.get("average_fill_price")
         status = "filled" if filled >= decision.contracts else ("partial" if filled else "acked")
         self.store.update_order(coid, status=status, ack_time=ack,
                                 exchange_order_id=order.get("order_id"),
                                 filled_contracts=filled,
-                                avg_fill_cents=order.get("taker_fill_cost") or None,
+                                avg_fill_cents=(float(avg) * 100 if avg else None),
                                 fill_time=ack if filled else None)
         self.log.order(status, coid, sig, decision.contracts, decision.limit_cents,
                        self.mode, self.cfg.sha256, decision.rationale,

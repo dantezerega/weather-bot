@@ -182,6 +182,32 @@ Production auth is verified end to end (signed read, positions, reconciliation, 
 all clean). Demo auth needs a demo account and its own API key; the production key returns
 `authentication_error / NOT_FOUND` there, which is the expected answer, not a bug.
 
+## Signer walkthrough — PASSED 2026-08-27, on production
+
+Run end to end against the live account with one contract at 1c on
+`KXHIGHNY-26AUG27-T80` (bid 34c, so a 1c resting bid could not fill):
+
+| step | result |
+|---|---|
+| 1 signed read `/portfolio/balance` | PASS — the from-scratch RSA-PSS signer authenticates |
+| 2 place 1 contract, resting, at 1c | PASS after the v2 port — `order_id 01a0415c…` |
+| 3 read the order back | PASS — `remaining 1.00`, `fill 0.00` |
+| 4 cancel, confirm | PASS — `reduced_by 1.00`, status `canceled` |
+| 5 re-send the same client_order_id | PASS — **no second order was created** |
+| 6 SIGKILL between journal write and send, restart | PASS — restart returned `duplicate_skipped`, sent nothing |
+
+Total cost: $0.00. Balance $5.2270 before and after, zero positions, zero fills.
+
+Step 2 failed on the first attempt with HTTP 410 `deprecated_v1_order_endpoint` — the order
+API had moved under us. See BUGS.md F6: the v2 endpoint is a different contract, and the
+part that matters is that `side` is now bid/ask on the YES leg, so buying NO is an **ask at
+1 − our cost**. Getting that wrong would have offered YES far under the market and filled
+instantly at a terrible price, rather than erroring. It has its own test.
+
+Step 6 was a real `kill -9` between the journal write and the send, in a subprocess, with
+`create_order` replaced by the kill so the crash lands exactly where it hurts. The journal
+row survived (SQLite, `synchronous=FULL`), and the restart refused the duplicate.
+
 ## Queued, blocked on wall-clock
 
 - `tools/adverse_selection.py` — re-asks "losers offered 27x more size than winners"
