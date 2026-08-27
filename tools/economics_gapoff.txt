@@ -1,1 +1,19 @@
 tradeable fires, current definitions: 440
+
+=== unfiltered rule, regenerated 2026-08-26 ===
+  trades                    : 386   losers 38 (9.8%)
+  contracts                 : 101,023
+  cumulative deployed       : $56,369
+  gross                     : $+25,952
+  fees                      : $1,408
+  NET                       : $+24,544
+  ROI on deployed           : +43.5%
+  PEAK CONCURRENT CAPITAL   : $2,299  (at 2026-07-29 22:44Z)
+  RETURN ON PEAK CAPITAL    : +1,068%  over the sample
+  worst day                 : $-410 on 2026-07-19
+  size per trade            : min 1 med 240 max 500
+  trades capped by per-fire : 144
+  trades cut by city-day cap: 16  (2,120 contracts)
+  contracts lost to flooring: 81.9
+
+wrote /Users/dantezerega/all_repos/weather-bot/tools/economics_gapoff.json

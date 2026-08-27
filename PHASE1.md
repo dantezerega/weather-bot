@@ -70,7 +70,36 @@ day:
 on the 35-fire set.
 
 Five trades hit the per-fire cap, three were cut by the per-city-day cap (338 contracts),
-and 10.5 contracts were lost to whole-number flooring. Peak capital fell with the trade
+and 10.5 contracts were lost to whole-number flooring.
+
+The scale target -- unfiltered haircut 0, the config the starting config is meant to
+graduate into -- regenerates almost exactly where PRECOMMIT left it:
+
+| | PRECOMMIT (stale) | regenerated 2026-08-27 |
+|---|---|---|
+| trades | 424 | 386 |
+| error rate | ~9.5% | 9.8% (38 losers) |
+| net | — | $24,544 |
+| ROI on deployed | 44.2% | +43.5% |
+| **peak concurrent capital** | **$2,400** | **$2,299** |
+| **return on peak capital** | **1,073%** | **+1,068%** |
+| worst day | −$410 | **−$410** (2026-07-19) |
+
+Three structural claims survive regeneration intact: the unfiltered rule has ~2x the ROC
+of the starting config (1,068 vs 508), ~10x the dollars ($24,544 vs $2,285), and the
+per-city-day cap holds the worst day at exactly the −$410 PRECOMMIT claims. That the worst
+day reproduces to the dollar, now computed on *local* city days rather than UTC, is the
+strongest single check any of these numbers have passed.
+
+So the corrections landed asymmetrically: the 424-fire set absorbed them (1,073 -> 1,068)
+while the 33-fire set moved (532 -> 508, net down 14%). That is what a small sample does,
+and it is another reason the starting config's justification is capital risked rather than
+demonstrated safety.
+
+**Every dollar figure on this page still inherits one known bias**: sizes come from the
+consumed-liquidity proxy, measured over a post-decision window (AUDIT-lookahead.md A3).
+Peak capital is the denominator of ROC, and it is built from those sizes. Two weeks of
+booklog replaces the proxy; until then, treat ROC as proxy-dependent. Peak capital fell with the trade
 count, so return on capital held up better than net did — but it is still a 32-to-33 trade
 sample with zero errors, which is not evidence of a zero error rate.
 
