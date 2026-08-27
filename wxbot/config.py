@@ -1,0 +1,224 @@
+"""Config as code. One file, hashed, loaded once, never edited at runtime.
+
+PyYAML is not installed and the machine's disk is at 100% capacity, so this parses the
+strict subset of YAML that config.yaml uses (nested maps, scalars, flat lists, comments)
+and raises on anything it does not recognise rather than guessing. If PyYAML is present
+it is used instead and the two parsers are cross-checked in tests/test_config.py.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Any
+
+from .util import file_sha256
+
+
+# ---------------------------------------------------------------- parsing
+
+def _scalar(tok: str) -> Any:
+    t = tok.strip()
+    if t.startswith("#"):
+        return None
+    if t.startswith("[") and t.endswith("]"):
+        inner = t[1:-1].strip()
+        return [] if not inner else [_scalar(x) for x in inner.split(",")]
+    if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'":
+        return t[1:-1]
+    low = t.lower()
+    if low in ("null", "~", ""):
+        return None
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    try:
+        return int(t)
+    except ValueError:
+        pass
+    try:
+        return float(t)
+    except ValueError:
+        pass
+    return t
+
+
+def _strip_comment(line: str) -> str:
+    out, quote = [], None
+    for ch in line:
+        if quote:
+            out.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+            out.append(ch)
+        elif ch == "#":
+            break
+        else:
+            out.append(ch)
+    return "".join(out).rstrip()
+
+
+def parse_yaml_subset(text: str) -> dict:
+    root: dict = {}
+    stack: list[tuple[int, dict]] = [(-1, root)]
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = _strip_comment(raw)
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        body = line.strip()
+        if body.startswith("- "):
+            raise ValueError(f"config.yaml:{lineno}: block sequences are not supported "
+                             f"(use inline [a, b]); got {body!r}")
+        if ":" not in body:
+            raise ValueError(f"config.yaml:{lineno}: unparseable line {body!r}")
+        key, _, rest = body.partition(":")
+        key = key.strip()
+        while stack and indent <= stack[-1][0]:
+            stack.pop()
+        if not stack:
+            raise ValueError(f"config.yaml:{lineno}: bad indentation")
+        parent = stack[-1][1]
+        if rest.strip() == "":
+            child: dict = {}
+            parent[key] = child
+            stack.append((indent, child))
+        else:
+            parent[key] = _scalar(rest)
+    return root
+
+
+def load_yaml(path: str) -> dict:
+    with open(path) as f:
+        text = f.read()
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        return parse_yaml_subset(text)
+    return yaml.safe_load(text)
+
+
+# ---------------------------------------------------------------- typed view
+
+@dataclass(frozen=True)
+class SignalConfig:
+    despike_n: int
+    despike_m: int
+    haircut_f: int
+    entry_cost_max_cents: float
+    gap_filter_enabled: bool
+    gap_filter_max_f: int
+    gap_filter_requires_metar: bool
+    metar_dissemination_lag_s: int
+    min_market_volume: float
+
+
+@dataclass(frozen=True)
+class RiskConfig:
+    per_fire_contracts: int
+    per_city_day_contracts: int
+    per_day_notional_usd: float | None
+    daily_loss_breaker_usd: float
+    max_signal_age_s: int
+    micro_pilot_per_fire_contracts: int
+    micro_pilot_total_notional_usd: float
+
+
+@dataclass(frozen=True)
+class KillSwitchConfig:
+    halve_size_below: float
+    stop_trading_below: float
+    consecutive_weeks: int
+    baseline_weekly: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class Config:
+    path: str
+    sha256: str
+    raw: dict
+    mode: str
+    signal: SignalConfig
+    risk: RiskConfig
+    kill_switch: KillSwitchConfig
+    cities: dict[str, tuple[str, str]]
+
+    # --- convenience passthroughs (kept raw so nothing silently defaults) ---
+    def get(self, *keys: str, default: Any = KeyError) -> Any:
+        node: Any = self.raw
+        for k in keys:
+            if not isinstance(node, dict) or k not in node:
+                if default is KeyError:
+                    raise KeyError(f"config missing {'.'.join(keys)}")
+                return default
+            node = node[k]
+        return node
+
+    @property
+    def station_to_series(self) -> dict[str, str]:
+        return {sta: series for series, (sta, _tz) in self.cities.items()}
+
+
+def load(path: str = "config.yaml") -> Config:
+    path = os.path.abspath(os.path.expanduser(path))
+    raw = load_yaml(path)
+    s, r, k = raw["signal"], raw["risk"], raw["kill_switch"]
+    mp = r["micro_pilot"]
+    cfg = Config(
+        path=path,
+        sha256=file_sha256(path),
+        raw=raw,
+        mode=raw["mode"],
+        signal=SignalConfig(
+            despike_n=int(s["despike_n"]),
+            despike_m=int(s["despike_m"]),
+            haircut_f=int(s["haircut_f"]),
+            entry_cost_max_cents=float(s["entry_cost_max_cents"]),
+            gap_filter_enabled=bool(s["gap_filter_enabled"]),
+            gap_filter_max_f=int(s["gap_filter_max_f"]),
+            gap_filter_requires_metar=bool(s["gap_filter_requires_metar"]),
+            metar_dissemination_lag_s=int(s["metar_dissemination_lag_s"]),
+            min_market_volume=float(s["min_market_volume"]),
+        ),
+        risk=RiskConfig(
+            per_fire_contracts=int(r["per_fire_contracts"]),
+            per_city_day_contracts=int(r["per_city_day_contracts"]),
+            per_day_notional_usd=(None if r["per_day_notional_usd"] is None
+                                  else float(r["per_day_notional_usd"])),
+            daily_loss_breaker_usd=float(r["daily_loss_breaker_usd"]),
+            max_signal_age_s=int(r["max_signal_age_s"]),
+            micro_pilot_per_fire_contracts=int(mp["per_fire_contracts"]),
+            micro_pilot_total_notional_usd=float(mp["total_notional_usd"]),
+        ),
+        kill_switch=KillSwitchConfig(
+            halve_size_below=float(k["halve_size_below"]),
+            stop_trading_below=float(k["stop_trading_below"]),
+            consecutive_weeks=int(k["consecutive_weeks"]),
+            baseline_weekly=tuple(float(x) for x in k["baseline_weekly"]),
+        ),
+        cities={series: (v[0], v[1]) for series, v in raw["cities"].items()},
+    )
+    validate(cfg)
+    return cfg
+
+
+def validate(cfg: Config) -> None:
+    s = cfg.signal
+    if not (1 <= s.despike_n <= s.despike_m):
+        raise ValueError("despike_n must be in 1..despike_m")
+    if not (0 < s.entry_cost_max_cents < 100):
+        raise ValueError("entry_cost_max_cents must be inside (0,100)")
+    if s.haircut_f < 0:
+        raise ValueError("haircut must be >= 0")
+    if cfg.mode not in ("paper", "micro_pilot", "replay"):
+        raise ValueError(f"unknown mode {cfg.mode!r}")
+    k = cfg.kill_switch
+    if not (0 < k.stop_trading_below <= k.halve_size_below < 1):
+        raise ValueError("kill-switch thresholds must satisfy 0 < stop <= halve < 1")
+    if not cfg.cities:
+        raise ValueError("no cities configured")
+    for series, (sta, tz) in cfg.cities.items():
+        if not sta or not tz:
+            raise ValueError(f"city {series} missing station or tz")
