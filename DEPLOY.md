@@ -17,6 +17,7 @@ add an image to rebuild and a volume to get wrong, in exchange for isolation tha
 
 ```
 /opt/weathertest/            the git checkout. Replaceable. Nothing here is precious.
+/etc/polkit-1/rules.d/50-weathertest-trader.rules   lets the bot start/stop ONLY the trader
 /etc/weathertest/env         mode 640 root:weathertest. Secrets and paths.
 /etc/weathertest/kalshi.pem  mode 640 root:weathertest. Not needed in demo.
 /var/lib/weathertest/        PERSISTENT. Never deleted by any script in this repo.
@@ -307,6 +308,42 @@ frozen config disarms live trading; so does `stop.sh`; so does letting the token
 
 ---
 
+## 14. The Discord control bot
+
+Optional. Skip the whole section and everything else still works.
+
+```bash
+sudoedit /etc/weathertest/env       # DISCORD_BOT_TOKEN / OWNER_ID / GUILD_ID / WEBHOOK_URL
+systemctl enable --now weathertest-discord
+journalctl -u weathertest-discord -n 20 --no-pager
+```
+
+`install.sh` puts `deploy/50-weathertest-trader.rules` into `/etc/polkit-1/rules.d/`. That
+is what lets the unprivileged `weathertest` user run `systemctl start|stop|restart` on the
+**trader unit and nothing else** — no sudo, no access to booklog (it is on a deadline and
+is not something a chat command should be able to stop), no access to `/etc/weathertest/env`.
+
+**What the bot can do:** start `demo` or `paper`, stop anything, read everything.
+**What it cannot do:** start `live` or `micro_pilot`, write a real-money mode into the
+environment file, or arm live. There is no `/arm-live` command and
+`tests/test_discord.py` fails if one is ever added.
+
+That boundary exists because a bot token is a bearer credential in a chat service. The
+worst outcome of losing it should be a paper trader somebody started or a real one somebody
+halted. Both are recoverable. "Someone with the bot token started live trading" is not.
+
+Rotating the Discord credentials (do this the same way as the Kalshi key):
+
+```bash
+# 1. Developer Portal -> your app -> Bot -> Reset Token
+# 2. Channel -> Integrations -> Webhooks -> delete and recreate
+sudoedit /etc/weathertest/env
+systemctl restart weathertest-discord
+cd /opt/weathertest && set -a && . /etc/weathertest/env && set +a && python3 run.py notify-test
+```
+
+---
+
 ## 12. Security checklist
 
 - [x] SSH key authentication only; password auth disabled; root login `prohibit-password`
@@ -318,7 +355,11 @@ frozen config disarms live trading; so does `stop.sh`; so does letting the token
 - [x] Services run as an unprivileged system user with `NoNewPrivileges`,
       `ProtectSystem=strict`, `ProtectHome` and a single `ReadWritePaths`
 - [x] A private key **value** in the environment is refused at start-up, not tolerated
+- [x] Discord bot cannot start a real-money mode; polkit scopes it to the trader unit
+- [x] Webhook URL never written to a log — only the webhook id
 - [ ] **Rotate the production API key** — exposed 2026-08-27, `HANDOFF.md §10.6`
+- [ ] **Rotate the Discord bot token and webhook** — both transmitted through a chat
+      transcript on 2026-08-27. They work; treat them as compromised. §14 has the steps.
 
 ---
 

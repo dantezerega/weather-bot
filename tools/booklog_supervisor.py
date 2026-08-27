@@ -16,6 +16,13 @@ macOS notification centre, and stderr.
 
     python3 tools/booklog_supervisor.py               # run in the foreground
     nohup python3 tools/booklog_supervisor.py &       # or detached
+
+THIS IS THE LAPTOP'S SUPERVISOR, and it supervises the *research* booklog.py in
+~/all_repos/weathertest. On the VPS none of it is needed: `wxbot/booklog.py` is the same
+collector with a heartbeat, and `deploy/weathertest-booklog.service` is the supervisor --
+`Restart=always` with no start limit, which is strictly more reliable than a Python
+process watching another Python process on a laptop with a sleep timer. See DEPLOY.md §4
+for moving the collected days across without losing any.
 """
 from __future__ import annotations
 

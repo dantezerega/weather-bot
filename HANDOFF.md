@@ -5,6 +5,16 @@ its addenda), then `BUGS.md`. Do not start editing before you have read all thre
 
 Written 2026-08-27, at commit `6f8cf35`, immediately after the signer walkthrough passed.
 
+> **Phase 2 update, 2026-08-27 (later the same day).** Operational hardening landed:
+> demo mode with simulated execution, a structural demo/live wall, a five-lock live gate,
+> health/status/dashboard, the booklogger ported with a heartbeat, and a systemd
+> deployment for a DigitalOcean VPS. **No strategy number changed** — see `PRECOMMIT.md`
+> addendum A13 for the config-hash record, and **`PHASE2.md` for what was built, the
+> three bugs it turned up, and what is still open.** `DEPLOY.md` is the VPS runbook.
+> Tests: **200 fast, 229 with `WX_FULL_REPLAY=1`** (was 102 / 131).
+> §9 "How to run it" below is superseded by `README.md`; everything else here stands.
+> The default mode is now `demo`, not `paper`, and demo requires no credentials.
+
 ---
 
 ## 1. What this is

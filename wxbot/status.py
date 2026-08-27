@@ -195,6 +195,9 @@ class StatusBoard:
         self.last_obs_fetch: dt.datetime | None = None
         self.obs_count = 0
         self.stations_seen: set[str] = set()
+        self.station_obs: dict[str, dict] = {}
+        """Latest reading per station, for the operator view. Display only -- the rule
+        reads the ObsWindow, never this."""
         self.feed_name = "?"
         self.feed_error: str | None = None
         self.replay = False
@@ -235,6 +238,14 @@ class StatusBoard:
         self.errors_total += 1
         self.last_kalshi_error = err[:300]
         self.last_kalshi_error_at = now_utc()
+
+    def note_obs(self, station: str, tmpf: float, valid_time: dt.datetime,
+                 source: str) -> None:
+        prev = self.station_obs.get(station)
+        if prev and prev["valid_time"] >= valid_time.isoformat():
+            return
+        self.station_obs[station] = {"station": station, "tmpf": tmpf, "source": source,
+                                     "valid_time": valid_time.isoformat()}
 
     def feed_ok(self, obs_added: int, stations: set[str], latest_valid: dt.datetime | None,
                 latest_fetch: dt.datetime | None) -> None:
@@ -332,7 +343,9 @@ class StatusBoard:
                                  "stations_reporting": len(self.stations_seen),
                                  "observations": self.obs_count,
                                  "last_observation": _iso(self.last_obs_valid),
-                                 "last_observation_fetch": _iso(self.last_obs_fetch)},
+                                 "last_observation_fetch": _iso(self.last_obs_fetch),
+                                 "stations": sorted(self.station_obs.values(),
+                                                    key=lambda o: o["station"])},
                 "kalshi_api": {"status": kal_s, "detail": kal_d,
                                "last_success": _iso(self.last_kalshi_ok),
                                "last_error": self.last_kalshi_error,

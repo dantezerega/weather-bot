@@ -1,0 +1,24 @@
+// polkit: let the `weathertest` user start and stop ONLY the trader unit.
+//
+// Install to /etc/polkit-1/rules.d/50-weathertest-trader.rules
+//
+// This is what makes `/start` and `/stop` work from the Discord bot without giving the
+// service account sudo. It is scoped to one unit and two verbs on purpose: the bot's
+// token is a bearer credential in a chat service, so the blast radius of losing it is
+// bounded here, in the host's authorisation layer, and not only in the bot's own code.
+//
+// Note what is NOT granted: enabling/disabling units, editing /etc/weathertest/env,
+// or anything touching weathertest-booklog. The collector is on a deadline and is not
+// something a chat command should be able to stop.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        subject.user == "weathertest") {
+        var unit = action.lookup("unit");
+        var verb = action.lookup("verb");
+        if (unit == "weathertest-trader.service" &&
+            (verb == "start" || verb == "stop" || verb == "restart")) {
+            return polkit.Result.YES;
+        }
+    }
+    return polkit.Result.NOT_HANDLED;
+});

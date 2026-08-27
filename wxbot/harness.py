@@ -25,6 +25,8 @@ from .execution import ExecutionResult, OrderRequest, build_executor, journal_mo
 from .feeds import build_feed
 from .feeds.base import ObsStore
 from .kalshi import KalshiClient, KalshiError, market_state
+from .notify import (BLUE, GREEN, RED, YELLOW, DiscordPayload, HealthAlerter,
+                     from_config as build_notifier)
 from .oplog import OpLog
 from .portfolio import mark_open_positions, settle_simulated
 from .risk import RiskLayer
@@ -34,6 +36,18 @@ from .store import Store, client_order_id
 from .strikes import parse_strike
 from .types import LatencyStamps, MarketState, ObsWindow, Signal
 from .util import now_utc, utc
+
+
+# Refusals worth waking somebody for. A duplicate or a stale fire is the risk layer doing
+# its ordinary job several times a day; a breaker, a cap or the halt file is a state change
+# in the system. Alerting on both makes the channel useless for the second kind.
+TRIP_PREFIXES = ("HALTED", "kill_switch_stop", "error_tripwire_stop", "daily_loss_breaker",
+                 "notional_cap", "city_day_cap", "per_day_notional_usd_unset",
+                 "size_capped_to_zero", "limit_price_")
+
+
+def _is_trip(reasons) -> bool:
+    return any(r.startswith(TRIP_PREFIXES) for r in reasons)
 
 
 class Harness:
@@ -64,6 +78,12 @@ class Harness:
         self.marks: dict[str, dict] = {}
         self.status_path = status_path(cfg)
         self.settle_every = int(cfg.get("demo", "settle_every_sweeps", default=10))
+        self.notify = build_notifier(cfg, self.log)
+        self.alerter = HealthAlerter(
+            self.notify,
+            repeat_after_s=float(cfg.get("discord", "repeat_alert_after_s", default=3600)))
+        self.notify_events = set(cfg.get("discord", "events", default=None)
+                                 or ("signal", "order", "risk_trip", "health", "lifecycle"))
         self.obs = ObsStore()
         self.high_rate_source = cfg.get("feeds", "high_rate_source", default="iem_1min")
         self.workers = int(cfg.get("feeds", "sweep_workers", default=6))
@@ -148,6 +168,7 @@ class Harness:
                         latest_valid = o.valid_time
                     if latest_fetch is None or o.fetch_time > latest_fetch:
                         latest_fetch = o.fetch_time
+                    self.board.note_obs(o.station, o.tmpf, o.valid_time, o.source)
         except Exception as e:                                    # noqa: BLE001
             self.board.feed_failed(f"{type(e).__name__}: {e}")
             self.log.note(f"observation poll failed: {type(e).__name__}: {e}")
@@ -320,6 +341,18 @@ class Harness:
                                   f"{sig.ticker} fired but blocked: {','.join(sig.blocked_by)}")
             return
         self.board.signals_tradeable += 1
+        if "signal" in self.notify_events:
+            self.notify.send(DiscordPayload(
+                f"SIGNAL  {sig.ticker}", self.board.last_signal["reason"], BLUE,
+                ({"name": "station", "value": sig.station},
+                 {"name": "side", "value": sig.side.upper()},
+                 {"name": "bucket locks at", "value": f"{sig.threshold}F"},
+                 {"name": "confirmed floor", "value": f"{sig.confirmed_floor:.0f}F"},
+                 {"name": "entry cost", "value": f"{sig.entry_cost_cents:.0f}c"},
+                 {"name": "METAR gap", "value": ("none" if sig.metar_gap is None
+                                                 else f"{sig.metar_gap:+.0f}")},
+                 {"name": "fired at", "value": f"{sig.fire_valid_time:%H:%M}Z"}),
+                footer=f"{self.mode.upper()} · sleeping={sig.sleeping}"))
 
         decision = self.risk.approve(sig)
         coid = client_order_id(sig.station, sig.ticker, sig.signal_minute)
@@ -335,6 +368,15 @@ class Harness:
         if not decision.approved:
             self.board.risk_refusals += 1
             self.board.note_event("risk_refused", f"{coid}: {decision.rationale}")
+            if "risk_trip" in self.notify_events and _is_trip(decision.reasons):
+                self.notify.send(DiscordPayload(
+                    f"RISK REFUSED  {sig.ticker}",
+                    "A limit refused this order. Every reason the risk layer gave:\n"
+                    + "\n".join(f"· {r}" for r in decision.reasons)[:3900],
+                    RED,
+                    ({"name": "requested", "value": str(self.risk._per_fire_cap())},
+                     {"name": "approved", "value": "0"},
+                     {"name": "mode", "value": self.mode})))
             self.log.order("refused", coid, sig, 0, 0, self.mode, sha,
                            decision.rationale, lat, st.book)
             return
@@ -409,6 +451,24 @@ class Harness:
             "order",
             f"{'SIMULATED ' if res.simulated else ''}{res.status.upper()} {coid} "
             f"{decision.contracts}@{decision.limit_cents}c")
+        if "order" in self.notify_events and res.status != "intent":
+            colour = {"filled": GREEN, "partial": YELLOW,
+                      "rejected": RED}.get(res.status, BLUE)
+            self.notify.send(DiscordPayload(
+                f"{'SIMULATED ' if res.simulated else ''}{res.status.upper()}  {sig.ticker}",
+                ("" if res.simulated else "**REAL ORDER.**"), colour,
+                ({"name": "action", "value": f"BUY {sig.side.upper()}"},
+                 {"name": "quantity", "value": str(decision.contracts)},
+                 {"name": "limit", "value": f"{decision.limit_cents}c"},
+                 {"name": "notional", "value": f"${req.notional_usd:,.2f}"},
+                 {"name": "filled", "value": (f"{res.filled_contracts:.0f}"
+                                              + (f" @ {res.avg_fill_cents:.1f}c"
+                                                 if res.avg_fill_cents else ""))},
+                 {"name": "reject code", "value": res.reject_code or "-"},
+                 {"name": "depth", "value": ("ASSUMED, not observed"
+                                             if res.detail.get("depth_assumed")
+                                             else "walked the resting book")}),
+                footer=coid))
         if res.status == "dry_run":
             print(json.dumps(res.detail.get("request", {}), indent=2, default=str), flush=True)
         return res
@@ -431,6 +491,30 @@ class Harness:
         halted, why = arming.halted(self.cfg)
         if halted:
             self.log.note(f"HALT FILE PRESENT: {why} -- no order will be approved")
+        # Write a snapshot before the first sweep. Start-up does a market refresh and a
+        # backfill that can take a minute, and without this the status file still holds
+        # the *previous* process's numbers -- so `/status` right after `/start` reports a
+        # stale predecessor as though it were this run.
+        try:
+            self.board.write(self.status_path)
+        except OSError as e:                                        # noqa: BLE001
+            self.log.note(f"initial status snapshot write failed: {e}")
+
+        if "lifecycle" in self.notify_events:
+            real = self.executor.can_place_real_orders
+            self.notify.send(DiscordPayload(
+                f"{'*** LIVE ***  ' if real else ''}weathertest started — {self.mode.upper()}",
+                ("**REAL ORDERS ENABLED.**" if real else
+                 "Simulated: this executor has no code path to Kalshi's order endpoint."),
+                RED if real else BLUE,
+                ({"name": "mode", "value": self.mode},
+                 {"name": "executor", "value": self.executor.name},
+                 {"name": "real orders", "value": "YES" if real else "impossible"},
+                 {"name": "feed", "value": getattr(self.feed, "name", "?")},
+                 {"name": "config", "value": self.cfg.sha256[:12]},
+                 {"name": "per-signal cap", "value": str(self.risk._per_fire_cap())},
+                 {"name": "halted", "value": "YES" if halted else "no"}),
+                footer=f"host {__import__('socket').gethostname()}"))
         if self.high_rate_source == "iem_metar":
             self.log.note("PLUMBING ONLY: the despike is running on hourly METARs, so "
                           "'3-of-10min' is 3 of the last 10 hourly observations -- a "
@@ -449,7 +533,10 @@ class Harness:
                 self.board.last_sweep_error = f"{type(e).__name__}: {e}"
                 self.log.note(f"sweep error: {type(e).__name__}: {e}")
             try:
+                snap = self.board.snapshot()
                 self.board.write(self.status_path)
+                if "health" in self.notify_events:
+                    self.alerter.observe(snap)
             except OSError as e:                                    # noqa: BLE001
                 self.log.note(f"status snapshot write failed: {e}")
             i += 1

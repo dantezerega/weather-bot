@@ -81,7 +81,8 @@ footer{padding:10px 18px;color:var(--dim);font-size:11px}
 <script>
 const $=(id)=>document.getElementById(id);
 const esc=(s)=>String(s==null?"":s).replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
-const usd=(v)=>v==null?"—":(v<0?"-":"+")+"$"+Math.abs(v).toFixed(2);
+const usd=(v)=>v==null?"—":(v<0?"-":"+")+"$"+Math.abs(v).toFixed(2);   // signed: P&L
+const amt=(v)=>v==null?"—":"$"+Number(v).toFixed(2);                   // unsigned: sizes
 const cls=(v)=>v==null?"":(v>0?"pos":v<0?"neg":"");
 const ago=(iso)=>{if(!iso)return"never";const s=(Date.now()-new Date(iso))/1000;
   return s<90?Math.round(s)+"s ago":s<5400?Math.round(s/60)+"m ago":Math.round(s/3600)+"h ago";};
@@ -98,7 +99,8 @@ async function tick(){
   $("mode").textContent="● "+(d.mode||"?"); $("mode").className="badge mode-"+(d.mode||"");
   $("overall").textContent=(d.status||"unknown").toUpperCase();
   $("overall").className="badge "+(d.status||"unknown");
-  $("clock").textContent="updated "+ago(d.generated_at)+" · uptime "+(d.uptime||"—");
+  $("clock").textContent="updated "+ago(d.generated_at)+" · uptime "+(d.uptime||"—")
+    +(d.replay?" · REPLAY SNAPSHOT (archived observations, not live)":"");
   let banner="";
   if(r.halted) banner=`<div class="banner down"><b>HALTED</b> — ${esc(r.halt_reason||"halt file present")}. No order will be approved in any mode.</div>`;
   else if(!d.can_place_real_orders) banner=`<div class="banner" style="color:var(--sim)"><b>SIMULATED</b> — executor <b>${esc(d.executor)}</b> has no code path to Kalshi's order endpoint. Nothing here places a real order.</div>`;
@@ -118,6 +120,13 @@ async function tick(){
     ["markets tracked",esc((c.kalshi_api||{}).markets_tracked)],
     ["last market refresh",ago((c.kalshi_api||{}).last_market_update)],
     ["Kalshi errors",esc((c.kalshi_api||{}).errors)]])]);
+  const st=(c.weather_feed||{}).stations||[];
+  if(st.length) sections.push(["CURRENT OBSERVATIONS",
+    `<table><tr><th>station</th><th>temp</th><th>valid</th><th>age</th></tr>`+
+    st.map(o=>`<tr><td>${esc(o.station)}</td><td><b>${Number(o.tmpf).toFixed(0)}°F</b></td>
+    <td class="dim">${esc((o.valid_time||"").slice(11,16))}Z</td>
+    <td class="dim">${ago(o.valid_time)}</td></tr>`).join("")+`</table>`]);
+
   const b=c.booklog||{};
   sections.push(["BOOKLOG (depth gate)", rows([
     ["status",`<span class="${b.status}">${esc((b.status||"").toUpperCase())}</span>`],
@@ -138,7 +147,8 @@ async function tick(){
       ["verdict",`<b>${esc((s.side||"").toUpperCase())}</b> — settled side`],
       ["why",`<span class="dim">${esc(s.reason)}</span>`],
       ["METAR gap",s.metar_gap==null?"none published":esc(s.metar_gap)],
-      ["market",`bid ${((s.yes_bid||0)*100).toFixed(0)}c / ask ${((s.yes_ask||0)*100).toFixed(0)}c · vol ${esc(s.volume)}`],
+      ["market", s.yes_bid==null?`<span class="dim">not recorded (replayed from candles)</span>`
+        :`bid ${(s.yes_bid*100).toFixed(0)}c / ask ${(s.yes_ask*100).toFixed(0)}c · vol ${esc(s.volume)}`],
       ["entry cost",esc(s.entry_cost_cents)+"c"],
       ["fired at",esc(s.fire_valid_time)+" ("+ago(s.fire_valid_time)+")"],
       ["tradeable",s.tradeable?`<span class="pos">YES</span>`:`<span class="neg">NO — ${esc((s.blocked_by||[]).join(", "))}</span>`]]);
@@ -157,7 +167,7 @@ async function tick(){
     ["market",esc(o.ticker)],
     ["price",esc(o.limit_cents)+"c ($"+((o.limit_cents||0)/100).toFixed(2)+")"],
     ["quantity",esc(o.contracts)],
-    ["notional",usd(o.notional_usd)],
+    ["notional",amt(o.notional_usd)],
     ["status",`<b>${esc((o.status||"").toUpperCase())}</b>`],
     ["filled",esc(o.filled_contracts)+(o.avg_fill_cents?" @ "+Number(o.avg_fill_cents).toFixed(1)+"c":"")],
     ["executor",esc(o.executor)],
@@ -165,14 +175,15 @@ async function tick(){
     ["id",`<span class="dim">${esc(o.client_order_id)}</span>`]]);
   sections.push(["LATEST EXECUTION",ord]);
 
-  sections.push(["P&L "+(p.portfolio_day?"("+p.portfolio_day+")":""),
-    `<div class="big ${cls(p.realized_today_usd)}">${usd(p.realized_today_usd)}</div>`+rows([
+  const head=d.replay?p.realized_total_usd:p.realized_today_usd;
+  sections.push(["P&L "+(d.replay?"(replay, all days)":(p.portfolio_day?"("+p.portfolio_day+")":"")),
+    `<div class="big ${cls(head)}">${usd(head)}</div>`+rows([
     ["realised today",`<span class="${cls(p.realized_today_usd)}">${usd(p.realized_today_usd)}</span>`],
     ["realised total",`<span class="${cls(p.realized_total_usd)}">${usd(p.realized_total_usd)}</span>`],
     ["unrealised",`<span class="${cls(p.unrealized_usd)}">${usd(p.unrealized_usd)}</span>`+
       (p.unrealized_marked?` <span class="dim">(${p.unrealized_marked} marked)</span>`:"")],
     ["open positions",esc(p.open_positions)],
-    ["capital deployed",usd(p.open_deployed_usd)],
+    ["capital deployed (open)",amt(p.open_deployed_usd)],
     ["settled trades",esc(p.settled_trades)],
     ["wins / losses",esc(p.wins)+" / "+esc(p.losses)]])]);
 
@@ -180,13 +191,13 @@ async function tick(){
     ["max per signal",esc(r.per_signal_contracts)+" contracts"],
     ["max per city-day",esc(r.per_city_day_contracts)+" contracts"],
     ["daily notional cap",r.daily_notional_cap_usd==null?`<span class="neg">unset — refuses</span>`:"$"+r.daily_notional_cap_usd],
-    ["notional used",usd(r.notional_used_usd)],
+    ["notional used",amt(r.notional_used_usd)],
     ["remaining capacity",r.notional_remaining_usd==null?"—":"$"+r.notional_remaining_usd],
     ["daily loss breaker","$"+esc(r.daily_loss_breaker_usd)],
     ["degraded breaker","$"+esc(r.daily_loss_breaker_degraded_usd)],
     ["stale signal timeout",esc(r.stale_signal_seconds)+"s"],
     ["kill switch",`<b>${esc((r.kill_switch_level||"?").toUpperCase())}</b>`],
-    ["error tripwire",esc(r.error_fires)+" / "+esc(r.settled_fires)+" settled"],
+    ["error tripwire",esc(r.error_fires)+" errors in "+esc(r.settled_fires)+" settled"],
     ["emergency stop",r.halted?`<span class="neg">HALTED</span>`:`<span class="pos">clear</span>`]])]);
 
   const ct=d.counters||{};

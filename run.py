@@ -8,6 +8,10 @@
   python3 run.py status                     # health, one screen
   python3 run.py dashboard                  # serve the operator view only
   python3 run.py booklog                    # the order-book collector
+  python3 run.py start [--mode demo]        # start the trader (simulated modes only)
+  python3 run.py stop                       # halt file, then stop the trader
+  python3 run.py discord-bot                # the Discord control surface (separate process)
+  python3 run.py notify-test                # prove the webhook works
   python3 run.py halt / resume              # emergency stop / clear it
   python3 run.py preflight                  # the evidence live trading requires
   python3 run.py arm-live --hours 6         # arm live trading, expiring, config-bound
@@ -41,7 +45,7 @@ from wxbot.store import Store
 COMMANDS = ["trade", "demo", "demo-replay", "paper", "micro-pilot", "live", "replay",
             "export-orders", "show-config", "drill", "drill-stats", "status", "dashboard",
             "booklog", "halt", "resume", "preflight", "arm-live", "disarm-live",
-            "positions"]
+            "positions", "start", "stop", "discord-bot", "notify-test"]
 
 # `trade` deliberately has no entry: it takes its mode from TRADING_MODE (or config.yaml)
 # rather than from the command line, so the systemd unit has one fixed ExecStart and the
@@ -152,6 +156,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--hours", type=float, default=arming.DEFAULT_ARM_HOURS,
                     help="arm-live: how long the arming stays valid")
     ap.add_argument("--note", default="", help="arm-live: why, for the record")
+    ap.add_argument("--yes", action="store_true",
+                    help="arm-live: skip the typed confirmation (for a non-interactive "
+                         "runbook only -- every other lock still applies)")
     ap.add_argument("--reason", default="operator halt", help="halt: why, for the record")
     ap.add_argument("--start", help="replay start date (YYYY-MM-DD)")
     ap.add_argument("--end", help="replay end date (YYYY-MM-DD)")
@@ -226,11 +233,55 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.command == "booklog":
         from wxbot.booklog import run as booklog_run
+        from wxbot.notify import from_config as build_notifier
         from wxbot.status import booklog_dir
         out = booklog_dir(cfg)
         log = OpLog(cfg.get("storage", "log_dir", default="logs"), echo=False)
         stations = {sta for sta, _tz in cfg.cities.values()}
-        return booklog_run(out, list(cfg.cities), stations, log, iterations=a.iterations)
+        return booklog_run(out, list(cfg.cities), stations, log, iterations=a.iterations,
+                           notifier=build_notifier(cfg, log))
+
+    # ---------------------------------------------------------------- process control
+    if a.command in ("start", "stop"):
+        from wxbot.control import ControlError, TraderControl
+        ctl = TraderControl(cfg)
+        try:
+            if a.command == "start":
+                print(ctl.start(a.mode))
+                print(f"  backend: {ctl.backend}   dashboard: "
+                      f"http://127.0.0.1:{cfg.get('dashboard', 'port', default=8787)}/")
+            else:
+                print(ctl.stop(reason=a.reason))
+                print("  resume with: python3 run.py resume && python3 run.py start")
+        except ControlError as e:
+            print(f"refused: {e}", file=sys.stderr)
+            return 3
+        return 0
+
+    if a.command == "discord-bot":
+        import runpy
+        sys.argv = [sys.argv[0]]
+        runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                    "discord_bot.py"), run_name="__main__")
+        return 0
+
+    if a.command == "notify-test":
+        from wxbot.notify import BLUE, DiscordPayload, from_config as build_notifier
+        n = build_notifier(cfg)
+        if not n.enabled:
+            print("DISCORD_WEBHOOK_URL is not set (and config discord.webhook_url is "
+                  "null). Notifications are a silent no-op, which is the default.",
+                  file=sys.stderr)
+            return 1
+        n.send(DiscordPayload(
+            "notify-test", "If you can read this, the webhook is wired.", BLUE,
+            ({"name": "mode", "value": cfg.mode},
+             {"name": "config", "value": cfg.sha256[:12]},
+             {"name": "real orders", "value": "impossible" if cfg.simulated else "ENABLED"},
+             {"name": "host", "value": __import__("socket").gethostname()})))
+        n.close()
+        print(json.dumps(n.stats(), indent=2))
+        return 0 if n.sent else 2
 
     # ---------------------------------------------------------------- safety
     if a.command == "halt":
@@ -274,6 +325,13 @@ def main(argv: list[str] | None = None) -> int:
             for name in rep["failed_required"]:
                 print(f"  - {name}", file=sys.stderr)
             return 3
+        if sys.stdin.isatty() and not a.yes:
+            print("\nThis arms REAL MONEY orders at the frozen "
+                  f"{cfg.risk.per_fire_contracts}-contract cap, for {a.hours:g}h, "
+                  f"against config {cfg.sha256[:12]}.")
+            if input("Type ARM to confirm: ").strip() != "ARM":
+                print("aborted; nothing armed.", file=sys.stderr)
+                return 1
         gate_open, passed, blocked = arming.live_gate(cfg, "live", True)
         env_blocked = [b for b in blocked if "LIVE_TRADING_ENABLED" in b]
         if env_blocked:

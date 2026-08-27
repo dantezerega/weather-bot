@@ -244,6 +244,26 @@ dashboard:
   in_process: true           # serve the dashboard from the trading process in the
                              # simulated modes, so `run.py demo` is one command.
 
+discord:
+  # Notifications OUT of the trading process, via webhook. The URL is a credential and
+  # lives in the environment (DISCORD_WEBHOOK_URL); this key exists only so a deployment
+  # can point at a different channel without an environment edit. Unset = silent no-op.
+  webhook_url: null
+  username: "weathertest"
+  min_interval_s: 1.0        # >=1s between posts per webhook. Discord allows ~5 per 2s;
+                             # this leaves headroom for a burst of fires in one sweep.
+  timeout_s: 5.0
+  repeat_alert_after_s: 3600 # a component still unhealthy after an hour gets ONE reminder.
+                             # Alerting every sweep would train the operator to mute the
+                             # channel, which is worse than not alerting at all.
+  events: [signal, order, risk_trip, health, lifecycle]
+                             # signal    -- a tradeable fire
+                             # order     -- every execution, simulated or real
+                             # risk_trip -- a breaker/cap/halt refusal, NOT an ordinary
+                             #              duplicate or stale-fire refusal
+                             # health    -- component state TRANSITIONS only
+                             # lifecycle -- start-up, with the mode stated loudly
+
 live:
   arm_file: "state/live-arm.json"   # written by `run.py arm-live`, mode 600, expires
   halt_file: "state/HALT"           # the emergency stop; refuses orders in EVERY mode

@@ -8,10 +8,11 @@ set -euo pipefail
 N=${2:-200}
 case "${1:-all}" in
   all)       exec journalctl -n "$N" -f -u weathertest-trader -u weathertest-booklog \
-                              -u weathertest-dashboard -u weathertest-healthcheck ;;
-  trader|booklog|dashboard|healthcheck)
+                              -u weathertest-dashboard -u weathertest-healthcheck \
+                              -u weathertest-discord ;;
+  trader|booklog|dashboard|healthcheck|discord)
              exec journalctl -n "$N" -f -u "weathertest-$1" ;;
   signals)   exec tail -f "${WX_LOG_DIR:-/var/lib/weathertest/logs}"/signals-*.jsonl ;;
   orders)    exec tail -f "${WX_LOG_DIR:-/var/lib/weathertest/logs}"/orders-*.jsonl ;;
-  *)         echo "usage: $0 [all|trader|booklog|dashboard|healthcheck|signals|orders] [lines]"; exit 2 ;;
+  *)         echo "usage: $0 [all|trader|booklog|dashboard|healthcheck|discord|signals|orders] [lines]"; exit 2 ;;
 esac

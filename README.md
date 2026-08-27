@@ -15,8 +15,8 @@ Read `HANDOFF.md` for the state of the research, `PRECOMMIT.md` for the frozen n
 
 ## Run the demo
 
-Python **3.11+** and `cryptography`. That is the entire dependency list — everything else
-is the standard library.
+Python **3.11+** and `cryptography`. `discord.py` is needed only by the Discord control
+bot, which is a separate process. Everything else is the standard library.
 
 ```bash
 git clone <this repo> weather-bot
@@ -101,6 +101,10 @@ python3 run.py dashboard                   # serve the operator view alone
 python3 run.py positions                   # open positions and P&L as JSON
 python3 run.py booklog                     # the order-book collector
 
+python3 run.py start [--mode demo]         # start the trader (simulated modes only)
+python3 run.py stop                        # halt file, then stop the trader
+python3 run.py discord-bot                 # the Discord control surface (its own process)
+python3 run.py notify-test                 # prove the webhook is wired
 python3 run.py halt                        # EMERGENCY STOP. Refuses orders in every mode.
 python3 run.py resume                      # clear it (does not re-arm live)
 python3 run.py preflight                   # the evidence live trading requires
@@ -167,6 +171,83 @@ armed lives next to the arming.
 
 ---
 
+## Discord
+
+A control surface, not a trading path.
+
+```bash
+cp .env.example .env        # fill in DISCORD_BOT_TOKEN / OWNER_ID / GUILD_ID
+chmod 600 .env
+python3 -m pip install "discord.py>=2.3"
+python3 run.py discord-bot
+```
+
+Commands register **guild-scoped**, so they appear immediately rather than waiting out
+global propagation. Every one is gated on `DISCORD_OWNER_ID`.
+
+| command | does |
+|---|---|
+| `/start [demo\|paper]` | start the trader — **simulated modes only** |
+| `/stop` | halt file, then stop the process |
+| `/halt` | halt file only: refuse orders, leave the process up |
+| `/resume` | clear the halt file (does **not** arm live, does not start anything) |
+| `/status` | health, limits, counters, P&L, mode |
+| `/health` | per-component detail |
+| `/booklog` | days collected against the 14-day depth gate |
+| `/logs [n]` | recent trader log lines |
+| `/signals [n]` | recent fires and why each was blocked |
+| `/positions` | open positions, marked at the bid on our own side |
+| `/pnl` | realised and unrealised |
+| `/mode [demo\|paper]` | show mode + arming state, or switch to a simulated mode |
+| `/ping` | is the control bot alive |
+
+**What Discord cannot do.** There is no `/arm-live`. `/start` and `/mode` refuse any mode
+outside `SIMULATED_MODES`, so `live` and `micro_pilot` are unreachable from chat. Arming
+live needs an SSH session, `LIVE_TRADING_ENABLED=true` in the host's environment file, and
+`run.py arm-live` — a token bound to `config.yaml`'s sha256 that expires on a clock.
+
+That asymmetry is the point. A Discord bot token is a bearer credential sitting in a chat
+service. If it leaks, the worst case should be someone starting a paper trader or halting a
+real one — both recoverable, both loud. It should never be "someone started live trading".
+`tests/test_discord.py` asserts this against the bot's AST, so a future `/arm-live` fails
+the suite rather than slipping through in a diff. On the VPS the same boundary is enforced
+again in the host's authorisation layer: `deploy/50-weathertest-trader.rules` grants the
+service account start/stop on the **trader unit only** — not booklog, not the env file.
+
+**Invite URL** (scopes `bot` + `applications.commands`; Send Messages, Embed Links, Attach
+Files):
+
+```
+https://discord.com/api/oauth2/authorize?client_id=<APP_ID>&scope=bot%20applications.commands&permissions=274877990912
+```
+
+No privileged intents — nothing to toggle in the Developer Portal.
+
+### Notifications
+
+The **trading process** posts to `DISCORD_WEBHOOK_URL` if one is set; unset is a silent
+no-op. Stdlib `urllib` on a daemon thread, not `httpx`: the process that places orders does
+not gain an HTTP client so it can send chat messages, and a webhook failure is a log line,
+never an exception into the sweep.
+
+```bash
+python3 run.py notify-test        # proves the webhook is wired
+```
+
+What it posts, from `config.yaml: discord.events` — `signal` (a tradeable fire),
+`order` (every execution, with `depth ASSUMED` when it is), `risk_trip` (a breaker, a cap
+or the halt file — *not* an ordinary duplicate or stale-fire refusal), `health` (component
+state **transitions** only, with one reminder per hour while something stays broken), and
+`lifecycle` (start-up, stating the mode loudly and in red if it is real). The booklog
+collector posts separately when it starts, when it self-stops on disk, and when a sweep
+returns no books at all.
+
+Alerting on every sweep would train you to mute the channel, which is worse than not
+alerting. The rate limiter holds ≥1s between posts and the queue drops rather than backing
+up a trading loop behind a chat server.
+
+---
+
 ## The frozen strategy
 
 Unchanged, and asserted by tests:
@@ -211,6 +292,7 @@ WX_FULL_REPLAY=1 python3 -m pytest -q      # 229, the real regression
 | `test_failures_and_health.py` | Kalshi down, feed down, malformed payloads, stale data, timeouts, restart recovery, the halt file |
 | `test_booklog_health.py` | stall vs. the quiet window; heartbeats; the 14-day gate |
 | `test_env_and_arming.py` | tighten-only overrides; live refuses without credentials |
+| `test_discord.py` | **Discord cannot start a real-money mode**; no `/arm-live`; every command owner-gated; the webhook token never reaches a log; a slow or dead Discord never blocks or crashes the trading loop |
 
 ---
 
@@ -241,6 +323,9 @@ wxbot/portfolio.py   positions, simulated settlement, P&L
 wxbot/status.py      health, the status snapshot, booklog freshness
 wxbot/dashboard.py   the operator view and /health. stdlib http.server.
 wxbot/booklog.py     the order-book collector, ported, with a heartbeat
+wxbot/notify.py      Discord webhook out of the trading process. stdlib, threaded, silent.
+wxbot/control.py     start/stop/logs -- and the refusal that keeps chat away from live
+discord_bot.py       the Discord control surface (SEPARATE process; discord.py lives here)
 wxbot/oplog.py       structured JSONL: signals-*, orders-*, run-*
 wxbot/pnl.py         settled P&L in the research scripts' arithmetic
 wxbot/drill.py       execution drill (exercises the order path without the signal)

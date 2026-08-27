@@ -133,8 +133,14 @@ def quiet_now(now: dt.datetime) -> bool:
 
 
 def run(out_dir: str, series: list[str], stations: set[str], log=None,
-        iterations: int | None = None) -> int:
-    """Returns a process exit code: 0 on a clean stop, 1 on the low-disk self-stop."""
+        iterations: int | None = None, notifier=None) -> int:
+    """Returns a process exit code: 0 on a clean stop, 1 on the low-disk self-stop.
+
+    `notifier` is optional and, if present, is used only for the three things worth
+    interrupting somebody over: it started, it stopped itself on disk, and a sweep came
+    back with no books at all. Routine progress is the heartbeat's job -- a Discord
+    message every thirty seconds is a muted channel by lunchtime.
+    """
     os.makedirs(out_dir, exist_ok=True)
     nets = sorted({STATION_NETWORK[s] for s in stations if s in STATION_NETWORK})
     signal.signal(signal.SIGTERM, _stop)
@@ -145,11 +151,26 @@ def run(out_dir: str, series: list[str], stations: set[str], log=None,
         if log:
             log.note(f"booklog: {msg}", component="booklog", **f)
 
+    def alert(title: str, body: str, colour_name: str = "red", **fields):
+        if notifier is None:
+            return
+        from .notify import BLUE, RED, YELLOW, DiscordPayload
+        colour = {"red": RED, "yellow": YELLOW, "blue": BLUE}[colour_name]
+        notifier.send(DiscordPayload(
+            title, body, colour,
+            tuple({"name": k, "value": str(v)} for k, v in fields.items())))
+
     note(f"start out={out_dir} series={len(series)} networks={len(nets)} "
          f"stations={len(stations)} period={PERIOD}s")
+    existing = len([f for f in os.listdir(out_dir) if f.endswith(".jsonl.gz")]) \
+        if os.path.isdir(out_dir) else 0
+    alert("booklog started", f"Collecting {len(series)} series across {len(stations)} "
+                             f"stations, every {PERIOD}s.", "blue",
+          days_collected=f"{existing} / 14", directory=out_dir)
     tickers: list[str] = []
     refreshed = 0.0
     sweeps = 0
+    no_book_alerted = False
     while not _STOP and (iterations is None or sweeps < iterations):
         now = dt.datetime.now(dt.UTC)
         free_gb = shutil.disk_usage(out_dir).free / 1e9
@@ -157,6 +178,12 @@ def run(out_dir: str, series: list[str], stations: set[str], log=None,
             note(f"disk below {MIN_FREE_GB}GB free ({free_gb:.2f}GB) -- stopping",
                  free_gb=round(free_gb, 2), kind="disk_stop")
             write_heartbeat(out_dir, status="stopped_low_disk", free_gb=round(free_gb, 2))
+            alert("BOOKLOG STOPPED — low disk",
+                  f"Free space fell below {MIN_FREE_GB}GB. Collection has stopped.\n"
+                  f"This is exactly how it died silently on 2026-08-27. The service "
+                  f"restarts it, but it will stop again until disk is freed.",
+                  free_gb=round(free_gb, 2), sweeps=sweeps, dir=out_dir)
+            notifier and notifier.flush(5)
             return 1
         if quiet_now(now):
             write_heartbeat(out_dir, status="quiet", sweeps=sweeps,
@@ -186,6 +213,15 @@ def run(out_dir: str, series: list[str], stations: set[str], log=None,
         if books == 0 and tickers:
             note("WARNING: no book fetched this sweep -- Kalshi unreachable or rate limited",
                  kind="no_books")
+            if not no_book_alerted:
+                no_book_alerted = True
+                alert("BOOKLOG — no books this sweep",
+                      "Every orderbook request came back empty. Kalshi unreachable or "
+                      "rate limiting. The file is still being written, so a freshness "
+                      "check alone would not catch this.",
+                      "yellow", markets=len(tickers), sweeps=sweeps)
+        elif books:
+            no_book_alerted = False
         if iterations is None or sweeps < iterations:
             time.sleep(max(5, PERIOD - el))
     write_heartbeat(out_dir, status="stopped", sweeps=sweeps)
@@ -195,6 +231,7 @@ def run(out_dir: str, series: list[str], stations: set[str], log=None,
 
 def main(argv: list[str] | None = None) -> int:
     from . import config as cfgmod
+    from .notify import from_config as build_notifier
     from .oplog import OpLog
     from .status import booklog_dir
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -205,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     out = booklog_dir(cfg)
     stations = {sta for sta, _tz in cfg.cities.values()}
     log = OpLog(cfg.get("storage", "log_dir", default="logs"), echo=False)
-    return run(out, list(cfg.cities), stations, log)
+    return run(out, list(cfg.cities), stations, log, notifier=build_notifier(cfg, log))
 
 
 if __name__ == "__main__":

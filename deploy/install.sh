@@ -17,7 +17,11 @@ apt-get update -qq
 # python3-cryptography is the ONLY third-party dependency (RSA-PSS request signing).
 # Everything else is the standard library, deliberately: no build step, no wheel to pin,
 # no supply chain on a machine that will hold trading credentials.
-apt-get install -y -qq python3 python3-cryptography git ufw curl
+apt-get install -y -qq python3 python3-cryptography python3-pip git ufw curl
+# discord.py is needed ONLY by discord_bot.py, which is its own systemd unit. The trading
+# process never imports it. Skipped entirely if you are not using the Discord control bot.
+pip3 install --break-system-packages -q "discord.py>=2.3" || \
+  echo "   discord.py not installed -- weathertest-discord will not start (everything else will)"
 
 python3 - <<'PY'
 import sys
@@ -54,6 +58,22 @@ install -m 644 "$REPO"/deploy/weathertest-*.timer   /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable weathertest-booklog.service weathertest-trader.service \
                  weathertest-dashboard.service weathertest-healthcheck.timer
+
+echo "== discord control bot (optional) =="
+# The bot needs to start/stop the trader unit. Grant exactly that via polkit rather than
+# sudo: the bot token is a bearer credential in a chat service, so the blast radius of
+# losing it is bounded in the host's authorisation layer and not only in the bot's code.
+# Note what is NOT granted: booklog (it is on a deadline) and anything that edits $ETC/env.
+install -d -m 755 /etc/polkit-1/rules.d
+install -m 644 "$REPO/deploy/50-weathertest-trader.rules" /etc/polkit-1/rules.d/
+systemctl restart polkit 2>/dev/null || true
+if grep -q '^DISCORD_BOT_TOKEN=.\+' "$ETC/env" 2>/dev/null; then
+  systemctl enable weathertest-discord.service
+  echo "   enabled (DISCORD_BOT_TOKEN is set)"
+else
+  echo "   NOT enabled: set DISCORD_BOT_TOKEN in $ETC/env, then"
+  echo "   systemctl enable --now weathertest-discord"
+fi
 
 echo "== firewall =="
 # Only SSH is exposed. The dashboard binds 127.0.0.1 and is reached over an SSH tunnel,

@@ -27,6 +27,8 @@ systemctl restart weathertest-booklog.service
 systemctl restart weathertest-dashboard.service
 systemctl restart weathertest-trader.service
 systemctl start weathertest-healthcheck.timer
+systemctl is-enabled weathertest-discord.service >/dev/null 2>&1 \
+  && systemctl restart weathertest-discord.service
 
 sleep 6
 exec "$REPO/deploy/status.sh"

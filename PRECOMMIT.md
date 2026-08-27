@@ -340,3 +340,58 @@ durable rather than something inferred.
 
 This is the instrument that makes the A8 supersession worth anything: a config with 43
 observable errors is only better than one with 0 if something is actually watching them.
+
+## A13. Operational hardening: demo mode, the live gate, and a config hash that moved  (2026-08-27)
+
+**No number in this document changed.** This addendum exists because `config.yaml`'s
+sha256 changed and that hash is stamped on every signal and order, so a reader comparing
+an old log line to a new one has to be able to tell which kind of change it was.
+
+What moved in `config.yaml`: `mode:` from `paper` to `demo`, and five new sections
+(`demo`, `health`, `booklog`, `dashboard`, `live`) plus `storage.sim_db_path` and
+`storage.status_path`. Every one is operational. None of them can reach `evaluate()`, none
+is read by the risk layer's thresholds, and the frozen block is bit-identical:
+
+```
+3-of-10 despike, haircut 0, entry cost < 85c, gap filter off, cap 50,
+city-day 500, notional $1,500, loss breaker $200 / degraded $600, stale 120s,
+kill switch halve 0.24 stop 0.20 over 2 anchored weeks, tripwire 9.8% / 100 / 13 / 16
+```
+
+`tests/test_config.py::test_frozen_numbers_match_precommit` asserts that list, unchanged.
+
+**Three things worth recording as decisions, not as diffs.**
+
+1. **Environment variables may tighten a frozen limit and may never loosen one.** A
+   deployment needs to be able to run smaller than the research configuration -- a first
+   live day at 5 contracts rather than 50 -- without editing this document's machine-
+   readable copy. It must not be able to run *larger* that way, because a machine-local
+   loosening would be invisible in the order log, which records the file hash and not the
+   environment. `MAX_CONTRACTS_PER_SIGNAL=500` is refused at start-up with the frozen
+   number named in the error.
+
+2. **The degraded-breaker classification was wrong for a simulated mode, and is fixed.**
+   `RiskLayer.realised_day_loss` classified any source that was not the exchange as
+   degraded. A simulated mode reading its own settled journal is reading realised P&L --
+   the right statistic from the only book of record it has -- so it was being thresholded
+   at the $600 committed-capital figure and emitting a false "breaker degraded" alert on
+   every decision. Degraded now means specifically "fell back to committed capital". A10's
+   reasoning is unchanged; only the predicate that selects it is.
+
+3. **Demo P&L is not evidence and is labelled as such wherever it appears.** Simulated
+   fills walk the real resting book where one exists, which is honest but optimistic --
+   it assumes the whole displayed size is ours and that we were first in the queue. The
+   backtest-driven demo (`run.py demo-replay`) has no book at all, because Kalshi
+   publishes no historical order book, and fills at the limit with `depth_assumed: true`
+   on the order and **DEPTH ASSUMED, NOT OBSERVED** on the dashboard. That is the same
+   assumption §A8's economics already rest on, and it is what booklog exists to retire.
+   Nothing about demo mode moves the depth question one inch.
+
+**Live trading is off by default and cannot be turned on by one variable.** `LIVE=true`
+opens one of five locks. The others are `mode: live`, an arming token that is bound to
+this configuration's sha256 and expires on a clock, the absence of a halt file, and
+resolvable production credentials. Arming runs a preflight first and embeds its report in
+the token, so the record of why live was armed sits next to the arming. Editing
+`config.yaml` -- including by appending to this document's machine-readable copy --
+invalidates any outstanding arming, which is the intended behaviour: an arming is a
+statement about one frozen configuration.

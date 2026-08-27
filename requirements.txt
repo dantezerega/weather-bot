@@ -1,0 +1,11 @@
+# The trading process needs exactly one third-party package.
+cryptography>=41.0        # RSA-PSS request signing for Kalshi
+
+# The Discord control bot runs as a SEPARATE process (deploy/weathertest-discord.service).
+# discord.py is deliberately not a dependency of the process that places orders.
+discord.py>=2.3           # discord_bot.py only
+
+# Everything else is the standard library, on purpose: no build step, no wheel to pin,
+# and a minimal supply chain on a machine that will hold trading credentials.
+# Optional, never required:
+#   pyyaml   -- if present, config.yaml is parsed with it and cross-checked in tests
