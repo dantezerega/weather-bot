@@ -77,3 +77,4 @@ wxbot/pnl.py         settled P&L in the research scripts' arithmetic
 
 `PHASE0.md` records what was decided where the spec or PRECOMMIT.md was silent, and the
 questions that need your answer before Phase 1.
+# weather-bot
