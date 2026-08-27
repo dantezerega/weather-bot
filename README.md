@@ -19,12 +19,16 @@ python3 run.py export-orders > orders.json # compliance-shaped order log
 python3 run.py show-config                 # resolved config + hash
 ```
 
-Credentials for micro-pilot come from the environment, never from config:
+Credentials come from the environment, never from config and never from the repo:
 
 ```bash
-export KALSHI_KEY_ID=...
-export KALSHI_PRIVATE_KEY_PATH=~/.kalshi/key.pem
+source ~/.kalshi/env        # KALSHI_KEY_ID, KALSHI_PRIVATE_KEY_PATH
 ```
+
+`~/.kalshi/env` is mode 600 in a 700 directory, outside every repo. The key ID is recorded
+there; `KALSHI_PRIVATE_KEY_PATH` must point at the RSA private key downloaded when the API
+key was created. Nothing in this repository, its logs, or its order journal contains either
+value — order records carry the config hash, not credentials.
 
 ## Tests
 

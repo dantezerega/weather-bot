@@ -14,7 +14,7 @@ exercise before the micro-pilot is allowed to send anything:
 Every step stops and waits for you. Nothing runs unattended, and step 2 is the only one
 that risks money: one contract, priced where it will not fill.
 
-    export KALSHI_KEY_ID=... KALSHI_PRIVATE_KEY_PATH=~/.kalshi/key.pem
+    source ~/.kalshi/env        # KALSHI_KEY_ID, KALSHI_PRIVATE_KEY_PATH
     python3 tools/signer_walkthrough.py --ticker <a market you do not care about>
 
 Step 6 (crash mid-send) is run by hand; the script prints the exact instructions.
@@ -60,7 +60,8 @@ def main() -> int:
         print(f"cannot start: {e}", file=sys.stderr)
         print("set KALSHI_KEY_ID and KALSHI_PRIVATE_KEY_PATH, then re-run.", file=sys.stderr)
         return 2
-    print(f"key id  : {client.key_id}")
+    kid = client.key_id or ""
+    print(f"key id  : {kid[:8]}...{kid[-4:]}  (truncated; full value lives in ~/.kalshi/env)")
     print(f"base    : {client.base}")
     print(f"ticker  : {a.ticker}   price: {a.price}c   count: 1")
 
