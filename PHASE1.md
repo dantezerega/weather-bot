@@ -1,0 +1,100 @@
+# Phase 1 — execution layer
+
+Started 2026-08-27. Micro-pilot stays gated on the signer walkthrough.
+
+## Done
+
+| requirement | status |
+|---|---|
+| idempotent orders, client IDs from `(station, ticker, signal_minute)` | done (ported early in Phase 0) |
+| crash-safe state in SQLite, not memory | done; additive migrations, `synchronous=FULL` |
+| **boot reconciliation against Kalshi positions, refuse + exit non-zero** | **done** — `wxbot/reconcile.py` |
+| risk limits enforced in the order layer only | done; every limit tested |
+| daily loss circuit breaker | done ($700), flagged: fed committed capital until settlement ingestion |
+| per-fire latency budget as structured fields | done; `latency_measured` marks modelled stamps |
+| clean exportable order log | done; `run.py export-orders` |
+| **timezone semantics for every daily boundary** | **done** — `boundaries:` in config, asserted, tested |
+| **`--dry-run` order path: signed, constructed, not sent** | **done** |
+| **execution drill** | **done** — `wxbot/drill.py` |
+
+Boot reconciliation compares net contracts per ticker (YES positive, NO negative, drill
+orders included) against `/portfolio/positions`. An unexplained break refuses to trade and
+exits 3. A market that settled while the journal still records the fill is classified
+separately and printed rather than treated as a break — that is expected until settlement
+ingestion lands, and "expected" is exactly the label a real break would hide under.
+
+## Execution drill
+
+The signal cannot exercise the order path. On the METAR-driven rule the starting config
+fires roughly fifteen times in thirty days, and those fires are a different rule than the
+one being tested — nowhere near enough to learn what a reject code looks like.
+
+`python3 run.py drill` places one contract per order, resting at `best_bid - 25c` and never
+above 5c outright, on liquid markets, cancelled after 20 seconds. Roughly 90 orders an hour
+against its own budget (`max_orders_per_day: 300`, `max_notional_usd_per_day: 25`), its own
+table (`drill_orders`), and its own deterministic client order IDs. It refuses to run unless
+`execution_drill.enabled` is set, and `--dry-run` exercises construction with no credentials.
+
+`run.py drill-stats` reports what it is for: ack latency percentiles, cancel latency, status
+counts, reject codes by frequency, and any contracts that actually filled.
+
+Run it alongside the signal-driven micro-pilot, not instead of it.
+
+## The $250 question
+
+It is a **total** cap, per the build spec ("hard-capped at 5 contracts per fire and $250
+total notional at risk"). At 5 contracts and a ~60c median entry that is ~$3 a fire, so it
+allows ~80 fires — against an expected ~15 in thirty days. It is not the binding constraint
+and does not starve the pilot of data. The fire rate is the constraint, which is what the
+drill is for. The drill's budget is separate and does not consume it.
+
+## Regenerated economics — the numbers actually being decided on
+
+Every dollar figure in PRECOMMIT came from a run with final settled volume, fractional
+contracts, and UTC day boundaries. `tools/economics.py` recomputes them with fire-time
+volume, sentinels dropped, whole contracts, and the per-city-day cap on the city's local
+day:
+
+| | PRECOMMIT (stale) | regenerated 2026-08-27 |
+|---|---|---|
+| trades | 38 | 33 |
+| errors | 0 | 0 |
+| cumulative deployed | — | $3,229 |
+| net | $2,659* | **$2,285** |
+| ROI on deployed | — | +70.8% |
+| **peak concurrent capital** | **$500** | **$450** |
+| **return on peak capital** | **532%** | **+508%** |
+| worst day | — | +$4 (no losing day) |
+
+\* the $2,659 figure was itself a correction of $2,716; both were fractional-contract runs
+on the 35-fire set.
+
+Five trades hit the per-fire cap, three were cut by the per-city-day cap (338 contracts),
+and 10.5 contracts were lost to whole-number flooring. Peak capital fell with the trade
+count, so return on capital held up better than net did — but it is still a 32-to-33 trade
+sample with zero errors, which is not evidence of a zero error rate.
+
+**Every correction so far has moved against the strategy.** Coef 0.168 → 0.140. p 0.29 →
+0.37. Zero-event bound 7.6% → 8.9%. Sample 38 → 35 → 33. Net $2,716 → $2,659 → $2,285. That
+is what removing optimistic errors looks like, and it is the right direction of travel, but
+it means the working estimate of the edge belongs at the pessimistic end of every range
+quoted here — not the middle. The starting config's justification is unchanged and remains
+what it always was: **it risks about $450, not that it is demonstrably safer.**
+
+## Queued, blocked on wall-clock
+
+- `tools/adverse_selection.py` — re-asks "losers offered 27x more size than winners"
+  against booklog's real resting depth instead of the consumed-liquidity proxy. Refuses to
+  report on fewer than 14 days of book log or 20 settled fires; currently 2 days. This is
+  load-bearing: it justifies the cap structure, and it is the finding a writeup would lead
+  with. If 27x survives on resting depth it is a strong result; if it does not, the cap
+  structure needs rethinking before scaling past the starting config.
+- Nightly reconciliation daemon (Phase 2) — not started.
+- Settlement ingestion, which the loss breaker and the reconciler both want.
+
+## The calendar
+
+~30 days to the 2026-09-25 Synoptic deadline. Booklog needs 14 of them and is running.
+The drill and the micro-pilot both accumulate in wall-clock time and both sit behind one
+manual step: `tools/signer_walkthrough.py`, which needs credentials and a person watching.
+Everything else in Phase 1 is done.

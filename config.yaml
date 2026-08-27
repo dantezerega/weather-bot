@@ -41,7 +41,28 @@ risk:
   max_signal_age_s: 120            # NOT-IN-PRECOMMIT. Refuse to send on a stale fire.
   micro_pilot:
     per_fire_contracts: 5          # spec Phase 0.4
-    total_notional_usd: 250        # spec Phase 0.4
+    total_notional_usd: 250        # spec Phase 0.4 -- a TOTAL cap, not daily. At 5
+                                   # contracts and a ~60c median entry that is ~$3 per
+                                   # fire, so it allows ~80 fires: not the binding
+                                   # constraint. The fire rate is (~15 in 30 days on the
+                                   # METAR-driven rule), which is why execution_drill
+                                   # exists.
+
+execution_drill:
+  # Exercises the ORDER PATH, not the signal: auth, request construction, ack latency,
+  # reject codes, cancels, idempotency under restart. Orders rest far below the touch and
+  # are cancelled within seconds, so they are not expected to fill -- the caps below are
+  # what happens if one does anyway.
+  enabled: false                   # turned on explicitly, never by default
+  contracts_per_order: 1
+  price_offset_cents: 25           # place this far BELOW the best bid
+  max_price_cents: 5               # and never above this outright
+  cancel_after_s: 20
+  orders_per_cycle: 3
+  cycle_seconds: 120
+  max_orders_per_day: 300
+  max_notional_usd_per_day: 25     # total resting notional at risk in one day
+  min_book_contracts: 50           # only drill markets with a real book
 
 boundaries:
   # NOT-IN-PRECOMMIT (set 2026-08-27). Every daily limit needs to name its clock, or the

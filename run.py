@@ -17,7 +17,7 @@ import sys
 
 from wxbot import config as cfgmod
 from wxbot.harness import Harness
-from wxbot.kalshi import KalshiError
+from wxbot.kalshi import KalshiClient, KalshiError
 from wxbot.oplog import OpLog
 from wxbot.pnl import Trade, totals
 from wxbot.store import Store
@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["paper", "micro-pilot", "replay", "export-orders",
-                                        "show-config"])
+                                        "show-config", "drill", "drill-stats"])
     ap.add_argument("--config", default="config.yaml")
     ap.add_argument("--iterations", type=int, default=None, help="sweeps before exiting")
     ap.add_argument("--dry-run", action="store_true",
@@ -42,6 +42,28 @@ def main(argv: list[str] | None = None) -> int:
     if a.command == "show-config":
         print(json.dumps({"path": cfg.path, "sha256": cfg.sha256, **cfg.raw}, indent=2,
                          default=str))
+        return 0
+
+    if a.command == "drill-stats":
+        store = Store(cfg.get("storage", "db_path", default="state/wxbot.sqlite3"))
+        print(json.dumps(store.drill_stats(), indent=2, default=str))
+        return 0
+
+    if a.command == "drill":
+        from wxbot.drill import ExecutionDrill
+        if not cfg.get("execution_drill", "enabled", default=False) and not a.dry_run:
+            print("execution_drill.enabled is false in config; refusing to place orders.\n"
+                  "Run with --dry-run to exercise construction only.", file=sys.stderr)
+            return 2
+        store = Store(cfg.get("storage", "db_path", default="state/wxbot.sqlite3"))
+        log = OpLog(cfg.get("storage", "log_dir", default="logs"))
+        try:
+            client = KalshiClient.from_config(cfg, trading=not a.dry_run)
+        except KalshiError as e:
+            print(f"cannot start drill: {e}", file=sys.stderr)
+            return 2
+        from wxbot.drill import ExecutionDrill as _ED
+        _ED(cfg, store, client, log, dry_run=a.dry_run).run(cycles=a.iterations)
         return 0
 
     if a.command == "export-orders":

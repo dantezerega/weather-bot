@@ -65,6 +65,19 @@ CREATE TABLE IF NOT EXISTS kill_switch_state (
   reason TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 
+-- The execution drill has no signal behind it, so it gets its own table rather than a
+-- nullable signal_id on the compliance order log.
+CREATE TABLE IF NOT EXISTS drill_orders (
+  client_order_id TEXT PRIMARY KEY,
+  ticker TEXT NOT NULL, contracts INTEGER NOT NULL, limit_price_cents INTEGER NOT NULL,
+  notional_usd REAL NOT NULL, portfolio_day TEXT NOT NULL, config_sha TEXT NOT NULL,
+  status TEXT NOT NULL,                 -- intent|sent|resting|cancelled|rejected|cancel_failed|dry_run
+  exchange_order_id TEXT, reject_code TEXT, error TEXT, filled_contracts REAL DEFAULT 0,
+  created_at TEXT NOT NULL, sent_time TEXT, ack_time TEXT,
+  cancel_sent_time TEXT, cancel_ack_time TEXT, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_drill_day ON drill_orders(portfolio_day);
+
 CREATE TABLE IF NOT EXISTS books (
   id INTEGER PRIMARY KEY, ticker TEXT NOT NULL, quote_time TEXT NOT NULL,
   yes_bid REAL, yes_ask REAL, book_json TEXT NOT NULL
@@ -192,6 +205,63 @@ class Store:
              "WHERE station=? AND city_day=? AND status!='rejected' "
              f"AND mode IN ({','.join('?' * len(modes))})")
         return int(self.db.execute(q, (station, city_day, *modes)).fetchone()["c"])
+
+    # ------------------------------------------------------------ execution drill
+    def drill_seen(self, coid: str) -> bool:
+        return self.db.execute("SELECT 1 FROM drill_orders WHERE client_order_id=?",
+                               (coid,)).fetchone() is not None
+
+    def record_drill(self, coid: str, ticker: str, contracts: int, price_cents: int,
+                     portfolio_day: str, config_sha: str) -> None:
+        now = now_utc().isoformat()
+        self.db.execute(
+            """INSERT OR IGNORE INTO drill_orders
+               (client_order_id, ticker, contracts, limit_price_cents, notional_usd,
+                portfolio_day, config_sha, status, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,'intent',?,?)""",
+            (coid, ticker, contracts, price_cents, contracts * price_cents / 100.0,
+             portfolio_day, config_sha, now, now))
+
+    def update_drill(self, coid: str, **fields) -> None:
+        if not fields:
+            return
+        fields["updated_at"] = now_utc().isoformat()
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self.db.execute(f"UPDATE drill_orders SET {cols} WHERE client_order_id=?",
+                        (*[v.isoformat() if isinstance(v, dt.datetime) else v
+                           for v in fields.values()], coid))
+
+    def drill_day_usage(self, portfolio_day: str) -> tuple[int, float]:
+        row = self.db.execute(
+            "SELECT COUNT(*) n, COALESCE(SUM(notional_usd),0) usd FROM drill_orders "
+            "WHERE portfolio_day=? AND status!='rejected'", (portfolio_day,)).fetchone()
+        return int(row["n"]), float(row["usd"])
+
+    def drill_stats(self, portfolio_day: str | None = None) -> dict:
+        """What the drill is for: the shape of the order path under repetition."""
+        where, args = "", []
+        if portfolio_day:
+            where, args = "WHERE portfolio_day=?", [portfolio_day]
+        rows = list(self.db.execute(f"SELECT * FROM drill_orders {where}", args))
+        def ms(a, b, r):
+            if not r[a] or not r[b]:
+                return None
+            return (dt.datetime.fromisoformat(r[b]) - dt.datetime.fromisoformat(r[a])).total_seconds() * 1000
+        acks = sorted(x for x in (ms("sent_time", "ack_time", r) for r in rows) if x is not None)
+        cans = sorted(x for x in (ms("cancel_sent_time", "cancel_ack_time", r) for r in rows)
+                      if x is not None)
+        by_status: dict[str, int] = {}
+        by_reject: dict[str, int] = {}
+        for r in rows:
+            by_status[r["status"]] = by_status.get(r["status"], 0) + 1
+            if r["reject_code"]:
+                by_reject[r["reject_code"]] = by_reject.get(r["reject_code"], 0) + 1
+        pct = lambda v, q: v[min(len(v) - 1, int(len(v) * q))] if v else None
+        return {"orders": len(rows), "by_status": by_status, "by_reject_code": by_reject,
+                "filled_contracts": sum(float(r["filled_contracts"] or 0) for r in rows),
+                "ack_ms": {"p50": pct(acks, .5), "p90": pct(acks, .9), "max": acks[-1] if acks else None},
+                "cancel_ms": {"p50": pct(cans, .5), "p90": pct(cans, .9),
+                              "max": cans[-1] if cans else None}}
 
     # ------------------------------------------------------------ kill switch state
     def kill_switch_level(self) -> str:

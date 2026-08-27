@@ -263,6 +263,10 @@ class Harness:
     # ------------------------------------------------------------------ loop
     def run(self, iterations: int | None = None) -> None:
         period = float(self.cfg.get("feeds", "poll_interval_s", default=30))
+        if self.mode == "micro_pilot" and not self.dry_run:
+            # Phase 1: reconcile before trading, refuse and exit non-zero on a break.
+            from .reconcile import reconcile_or_refuse
+            reconcile_or_refuse(self.store, self.client, self.cfg, self.log)
         self.log.note(f"start mode={self.mode} config={self.cfg.sha256[:12]} "
                       f"feed={getattr(self.feed, 'name', '?')} trading={self.client.can_trade}"
                       + (" DRY RUN: requests are signed and then discarded" if self.dry_run else ""))
