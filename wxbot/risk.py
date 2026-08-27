@@ -12,6 +12,7 @@ Enforced:
   micro-pilot caps                      spec Phase 0.4: 5 contracts/fire, $250 total
   kill switch                           PRECOMMIT: halve <24%, stop <20%, 2 weeks running
   signal staleness                      no chasing: an old fire is not a trade
+  halt file                             the emergency stop; refuses everything, all modes
 """
 from __future__ import annotations
 
@@ -19,7 +20,9 @@ import datetime as dt
 import math
 from dataclasses import dataclass
 
+from . import arming
 from .config import Config
+from .execution import journal_modes
 from .store import Store, client_order_id
 from .types import Signal
 from .util import now_utc, utc
@@ -134,6 +137,10 @@ class RiskLayer:
         self.store = store
         self.mode = mode or cfg.mode
         self.micro = self.mode == "micro_pilot"
+        self.modes = journal_modes(self.mode)
+        """Which journal rows this mode's daily counters read. Demo counts demo rows, so
+        every limit below is exercised for real against simulated activity."""
+        self.simulated = self.mode in ("demo", "paper", "replay")
         self.client = client            # optional: lets the breaker read realised P&L
         self._pnl_cache: tuple[float, str, float] | None = None   # (fetched_at, day, loss)
 
@@ -160,8 +167,7 @@ class RiskLayer:
         backtest rate were true", not "this feels like a lot".
         """
         e = self.cfg.error_tripwire
-        settled, lost = self.store.error_counts(
-            ("micro_pilot",) if self.micro else ("micro_pilot", "live"))
+        settled, lost = self.store.error_counts(self.modes)
         if settled < e.min_settled_fires:
             return 1.0, (f"error_tripwire_warming_up({lost}/{settled} of "
                          f"{e.min_settled_fires})",)
@@ -241,14 +247,20 @@ class RiskLayer:
         if self._pnl_cache and self._pnl_cache[1] == portfolio_day \
                 and _time.time() - self._pnl_cache[0] < ttl_s:
             return self._pnl_cache[2], "exchange(cached)"
+        if self.simulated:
+            # There is no account to ask. The simulated journal is the book of record, and
+            # it is read through the same day attribution as the exchange path so the
+            # breaker being exercised in demo is the breaker that runs live.
+            total = sum(pnl for ticker, pnl in
+                        self.store.realized_pnl_by_ticker(self.modes).items()
+                        if day_of_ticker(ticker) == portfolio_day)
+            return max(0.0, -total), "simulated_journal"
         if self.client is None:
-            modes = ("micro_pilot",) if self.micro else ("micro_pilot", "live")
-            return self.store.day_notional(portfolio_day, modes), "committed_capital(no client)"
+            return self.store.day_notional(portfolio_day, self.modes), "committed_capital(no client)"
         try:
             positions = self.client.positions()
         except Exception as e:                                   # noqa: BLE001
-            modes = ("micro_pilot",) if self.micro else ("micro_pilot", "live")
-            return (self.store.day_notional(portfolio_day, modes),
+            return (self.store.day_notional(portfolio_day, self.modes),
                     f"committed_capital(exchange unreachable: {type(e).__name__})")
         total = 0.0
         for p in positions:
@@ -268,6 +280,12 @@ class RiskLayer:
         r = self.cfg.risk
         reasons: list[str] = []
         refuse: list[str] = []
+
+        is_halted, halt_reason = arming.halted(self.cfg)
+        if is_halted:
+            # The emergency stop, checked before anything else and in every mode: an
+            # operator who reached for it does not want to hear about the kill switch.
+            return RiskDecision(False, 0, 0, (f"HALTED: {halt_reason}",))
 
         if not sig.tradeable:
             return RiskDecision(False, 0, 0, ("strategy_blocked:" + ",".join(sig.blocked_by),))
@@ -295,7 +313,7 @@ class RiskLayer:
         # local day (what Kalshi settles on); portfolio limits count in one exchange day.
         city_day = self.cfg.city_day(sig.station, sig.fire_valid_time)
         portfolio_day = self.cfg.portfolio_day(sig.signal_time)
-        modes = ("micro_pilot",) if self.micro else ("micro_pilot", "live")
+        modes = self.modes
 
         contracts = int(self._per_fire_cap() * mult)
         reasons.append(f"per_fire_cap={self._per_fire_cap()}")
@@ -322,7 +340,11 @@ class RiskLayer:
                 contracts = min(contracts, by_usd)
 
         loss, source = self.realised_day_loss(portfolio_day)
-        degraded = not source.startswith("exchange")
+        # "Degraded" means the breaker is reading committed capital instead of realised
+        # P&L, which is a different and much larger statistic. A simulated mode reading
+        # its own settled journal is reading realised P&L -- the right number, from the
+        # only book of record it has -- so it is not degraded and must not alert.
+        degraded = source.startswith("committed_capital")
         # The fallback reads committed capital, which is a different and much larger
         # statistic: at cap 50 it reaches $369 on a winning day. Threshold it separately,
         # or the safe direction becomes a silent size cut that looks like a quiet market.

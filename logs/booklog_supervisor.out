@@ -1,1 +1,4 @@
 ALERT [started] booklog started pid=18710
+ALERT [stalled] no output growth for 12m during active hours; killing pid=18710 to force a restart
+ALERT [died] booklog exited rc=-15 (14.73GB free); restarting in 5s
+ALERT [restarted] booklog restarted pid=49033

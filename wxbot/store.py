@@ -224,6 +224,59 @@ class Store:
             (realized_pnl_usd, now_utc().isoformat(), now_utc().isoformat(), ticker, *modes))
         return cur.rowcount
 
+    def realized_pnl_by_ticker(self, modes: tuple[str, ...] = ("micro_pilot", "live")) -> dict[str, float]:
+        """Settled P&L per market. One market can carry several orders; the breaker and
+        the tripwire both attribute by market, so they are summed here."""
+        out: dict[str, float] = {}
+        for r in self.db.execute(
+                "SELECT ticker, COALESCE(SUM(realized_pnl_usd),0) p FROM orders "
+                "WHERE settled_at IS NOT NULL "
+                f"AND mode IN ({','.join('?' * len(modes))}) GROUP BY ticker", modes):
+            out[r["ticker"]] = float(r["p"])
+        return out
+
+    def filled_orders(self, modes: tuple[str, ...], open_only: bool = False,
+                      portfolio_day: str | None = None) -> list[sqlite3.Row]:
+        q = ("SELECT * FROM orders WHERE COALESCE(filled_contracts,0) > 0 "
+             f"AND mode IN ({','.join('?' * len(modes))})")
+        args: list = list(modes)
+        if open_only:
+            q += " AND settled_at IS NULL"
+        if portfolio_day:
+            q += " AND portfolio_day=?"
+            args.append(portfolio_day)
+        return list(self.db.execute(q + " ORDER BY created_at", args))
+
+    def counts_by_status(self, modes: tuple[str, ...],
+                         portfolio_day: str | None = None) -> dict[str, int]:
+        q = ("SELECT status, COUNT(*) n FROM orders "
+             f"WHERE mode IN ({','.join('?' * len(modes))})")
+        args: list = list(modes)
+        if portfolio_day:
+            q += " AND portfolio_day=?"
+            args.append(portfolio_day)
+        return {r["status"]: int(r["n"]) for r in self.db.execute(q + " GROUP BY status", args)}
+
+    def signal_counts(self, modes: tuple[str, ...], since: dt.datetime | None = None) -> dict:
+        q = ("SELECT COUNT(*) n, COALESCE(SUM(tradeable),0) t, COALESCE(SUM(sleeping),0) s "
+             f"FROM signals WHERE mode IN ({','.join('?' * len(modes))})")
+        args: list = list(modes)
+        if since is not None:
+            q += " AND fire_valid_time >= ?"
+            args.append(utc(since).isoformat())
+        r = self.db.execute(q, args).fetchone()
+        return {"fires": int(r["n"]), "tradeable": int(r["t"]), "sleeping": int(r["s"])}
+
+    def recent_signals(self, modes: tuple[str, ...], limit: int = 25) -> list[sqlite3.Row]:
+        return list(self.db.execute(
+            f"SELECT * FROM signals WHERE mode IN ({','.join('?' * len(modes))}) "
+            "ORDER BY fire_valid_time DESC LIMIT ?", (*modes, limit)))
+
+    def recent_orders(self, modes: tuple[str, ...], limit: int = 25) -> list[sqlite3.Row]:
+        return list(self.db.execute(
+            f"SELECT * FROM orders WHERE mode IN ({','.join('?' * len(modes))}) "
+            "ORDER BY created_at DESC LIMIT ?", (*modes, limit)))
+
     def error_counts(self, modes: tuple[str, ...] = ("micro_pilot", "live")) -> tuple[int, int]:
         """(settled fires, of which lost). One market is one fire, however many orders."""
         rows = self.db.execute(

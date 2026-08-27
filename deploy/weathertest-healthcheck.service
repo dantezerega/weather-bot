@@ -1,0 +1,10 @@
+[Unit]
+Description=weathertest health probe (writes a line to the journal, loudly on failure)
+
+[Service]
+Type=oneshot
+User=weathertest
+WorkingDirectory=/opt/weathertest
+EnvironmentFile=/etc/weathertest/env
+ExecStart=/usr/bin/python3 /opt/weathertest/run.py status --json
+SyslogIdentifier=weathertest-health

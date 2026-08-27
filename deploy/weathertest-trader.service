@@ -1,0 +1,41 @@
+[Unit]
+Description=weathertest trading loop (mode from /etc/weathertest/env; demo by default)
+Documentation=file:/opt/weathertest/DEPLOY.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=weathertest
+Group=weathertest
+WorkingDirectory=/opt/weathertest
+EnvironmentFile=/etc/weathertest/env
+# TRADING_MODE picks demo/paper/micro_pilot/live. `live` additionally needs
+# LIVE_TRADING_ENABLED=true here AND an unexpired arming token from `run.py arm-live`;
+# without both the process refuses to start rather than quietly running as demo.
+ExecStart=/usr/bin/python3 /opt/weathertest/run.py trade --no-dashboard
+
+Restart=always
+RestartSec=10
+# Five restarts in five minutes means it is not a transient fault. Stop and stay stopped
+# so a crash loop is a visible failed unit rather than a log nobody reads.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+# A trader that cannot reach the exchange must not be able to reach the filesystem either.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/weathertest
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=weathertest-trader
+
+[Install]
+WantedBy=multi-user.target

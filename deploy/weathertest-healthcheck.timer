@@ -1,0 +1,11 @@
+[Unit]
+Description=run the weathertest health probe every 15 minutes
+Documentation=file:/opt/weathertest/DEPLOY.md
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Unit=weathertest-healthcheck.service
+
+[Install]
+WantedBy=timers.target

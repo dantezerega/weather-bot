@@ -13,6 +13,7 @@ import zoneinfo
 from dataclasses import dataclass
 from typing import Any
 
+from .env import apply_overrides, apply_path_overrides, refuse_inline_secrets
 from .util import file_sha256
 
 
@@ -158,6 +159,13 @@ class Config:
     kill_switch: KillSwitchConfig
     error_tripwire: ErrorTripwireConfig
     cities: dict[str, tuple[str, str]]
+    env_overrides: tuple[str, ...] = ()
+    """Tighten-only environment overrides applied on top of the hashed file, for the log."""
+
+    @property
+    def simulated(self) -> bool:
+        """True when this configuration cannot place a real order, whatever else fails."""
+        return self.mode in SIMULATED_MODES
 
     # --- convenience passthroughs (kept raw so nothing silently defaults) ---
     def get(self, *keys: str, default: Any = KeyError) -> Any:
@@ -196,9 +204,40 @@ class Config:
         return when.astimezone(zone).date().isoformat()
 
 
-def load(path: str = "config.yaml") -> Config:
+MODES = ("demo", "paper", "micro_pilot", "live", "replay")
+"""Every mode the bot can be in.
+
+  demo        full pipeline, simulated execution, no credentials required. THE DEFAULT.
+  paper       Phase 0 mode: journal the intent, invent no fill.
+  micro_pilot real orders, hard-capped at 5 contracts and $250 lifetime notional.
+  live        the pilot at the frozen cap. Gated by wxbot/arming.py; off by default.
+  replay      the frozen backtest, driven by wxbot/replay.py.
+"""
+SIMULATED_MODES = ("demo", "paper", "replay")
+
+
+def load(path: str = "config.yaml", mode: str | None = None,
+         env_overrides: bool = True) -> Config:
+    """Load, hash and validate the frozen configuration.
+
+    The sha256 is of the file on disk, before any environment override, because that is
+    the number PRECOMMIT.md's addenda are written against. Overrides are recorded
+    separately in `env_overrides` and logged at start-up -- and they may only tighten a
+    limit (see wxbot/env.py).
+    """
     path = os.path.abspath(os.path.expanduser(path))
     raw = load_yaml(path)
+    applied: list[str] = []
+    if env_overrides:
+        refuse_inline_secrets()
+        env_mode = os.environ.get("TRADING_MODE", "").strip()
+        if env_mode:
+            raw["mode"] = env_mode
+            applied.append(f"TRADING_MODE -> mode={env_mode}")
+        applied += apply_path_overrides(raw)
+        applied += apply_overrides(raw)
+    if mode:
+        raw["mode"] = mode
     s, r, k = raw["signal"], raw["risk"], raw["kill_switch"]
     b = raw["boundaries"]
     mp = r["micro_pilot"]
@@ -245,6 +284,7 @@ def load(path: str = "config.yaml") -> Config:
             stop_alpha=float(raw["error_tripwire"]["stop_alpha"]),
         ),
         cities={series: (v[0], v[1]) for series, v in raw["cities"].items()},
+        env_overrides=tuple(applied),
     )
     validate(cfg)
     return cfg
@@ -258,8 +298,8 @@ def validate(cfg: Config) -> None:
         raise ValueError("entry_cost_max_cents must be inside (0,100)")
     if s.haircut_f < 0:
         raise ValueError("haircut must be >= 0")
-    if cfg.mode not in ("paper", "micro_pilot", "replay"):
-        raise ValueError(f"unknown mode {cfg.mode!r}")
+    if cfg.mode not in MODES:
+        raise ValueError(f"unknown mode {cfg.mode!r}; expected one of {', '.join(MODES)}")
     k = cfg.kill_switch
     if not (0 < k.stop_trading_below <= k.halve_size_below < 1):
         raise ValueError("kill-switch thresholds must satisfy 0 < stop <= halve < 1")

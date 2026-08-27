@@ -1,6 +1,24 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Journals and runtime state. Never committed: they hold positions, and on the VPS they
+# are the book of record.
 state/*.sqlite3
 state/*.sqlite3-*
+state/status.json
+state/live-arm.json
+state/HALT
+state/booklog/
+
+# Logs.
 logs/*.jsonl
+logs/*.out
+
+# Secrets. The repo has never held one and this is the belt to that braces.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+kalshi*.env

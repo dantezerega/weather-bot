@@ -157,12 +157,16 @@ def test_demo_and_production_never_share_credentials(cfg, monkeypatch, key_path)
     assert "demo" in demo.base and demo.base != prod.base
 
 
-def test_demo_uses_a_separate_journal(cfg):
-    """A demo fill must never count toward a production position, a notional cap, or the
-    error tripwire. Separate database, by construction rather than by query filter."""
+def test_demo_exchange_uses_a_separate_journal(cfg):
+    """A demo-exchange fill must never count toward a production position, a notional cap,
+    or the error tripwire. Separate database, by construction rather than by query filter.
+
+    `mode` is pinned here because the *simulated* demo mode has a third journal of its own
+    (see test_execution_separation.py): --demo names the Kalshi demo exchange, `demo` mode
+    names simulated execution, and all three journals are distinct."""
     import run
-    assert run.db_path(cfg, demo=True) != run.db_path(cfg, demo=False)
-    assert "demo" in run.db_path(cfg, demo=True)
+    assert run.db_path(cfg, demo=True, mode="live") != run.db_path(cfg, demo=False, mode="live")
+    assert "demo" in run.db_path(cfg, demo=True, mode="live")
 
 
 def test_production_client_is_not_flagged_demo(cfg, monkeypatch, key_path):

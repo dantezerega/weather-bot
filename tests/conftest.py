@@ -56,3 +56,18 @@ def fixture_json(name: str):
         pytest.skip(f"missing research fixture {name}")
     with open(path) as f:
         return json.load(f)
+
+
+@pytest.fixture(scope="session")
+def key_pem(tmp_path_factory):
+    """A throwaway RSA key, so credential-shaped tests never touch the real one."""
+    pytest.importorskip("cryptography")
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    p = tmp_path_factory.mktemp("keys") / "session.pem"
+    p.write_bytes(key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption()))
+    return str(p)

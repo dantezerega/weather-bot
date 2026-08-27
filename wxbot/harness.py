@@ -1,10 +1,16 @@
-"""The live loop. Paper and micro-pilot are the same code path; mode picks the last step.
+"""The live loop. Every mode is the same code path; mode picks the *executor*.
 
-paper       -- evaluate, construct the would-be order, log the intent with full timestamps
-               and the order-book snapshot. Nothing is sent.
-micro_pilot -- identical, then actually sends, hard-capped by the risk layer.
+    feed -> ObsWindow -> evaluate() -> RiskLayer -> Executor -> journal -> status
+
+demo        -- evaluate, size, and fill against the real order book, in simulation. The
+               executor holds no client, so no order can leave the process. No
+               credentials are required: market data and settlement are public.
+paper       -- evaluate and journal the intent. No fill is invented.
+micro_pilot -- real orders, hard-capped at 5 contracts and $250 lifetime notional.
+live        -- the pilot at the frozen cap, and only with wxbot/arming.py satisfied.
 
 Replay is not a branch in here: it is the same evaluate() driven by wxbot/replay.py.
+Nothing in this file knows the trading rule -- that is signal.py, once.
 """
 from __future__ import annotations
 
@@ -13,13 +19,17 @@ import datetime as dt
 import json
 import time
 
+from . import arming
 from .config import Config
+from .execution import ExecutionResult, OrderRequest, build_executor, journal_modes
 from .feeds import build_feed
 from .feeds.base import ObsStore
 from .kalshi import KalshiClient, KalshiError, market_state
 from .oplog import OpLog
+from .portfolio import mark_open_positions, settle_simulated
 from .risk import RiskLayer
 from .signal import evaluate
+from .status import StatusBoard, status_path
 from .store import Store, client_order_id
 from .strikes import parse_strike
 from .types import LatencyStamps, MarketState, ObsWindow, Signal
@@ -40,9 +50,20 @@ class Harness:
         self.log = oplog or OpLog(cfg.get("storage", "log_dir", default="logs"))
         self.stations = tuple(sta for sta, _tz in cfg.cities.values())
         self.feed = feed or build_feed(cfg, self.stations)
+        # A simulated mode never asks for credentials. `trading=False` means the client
+        # loads no private key AND refuses create_order outright, so even a future caller
+        # that reached past the executor could not send from demo or paper.
+        self.trading_client = self.mode in ("micro_pilot", "live") and not dry_run
         self.client = client or KalshiClient.from_config(
-            cfg, trading=(self.mode == "micro_pilot" and not dry_run), demo=demo)
+            cfg, trading=self.trading_client, demo=demo)
+        self.executor = build_executor(cfg, self.mode, self.client, dry_run=dry_run)
+        self.modes = journal_modes(self.mode)
         self.risk = RiskLayer(cfg, self.store, self.mode, client=self.client)
+        self.board = StatusBoard(cfg, self.mode, store=self.store, executor=self.executor)
+        self.board.feed_name = getattr(self.feed, "name", "?")
+        self.marks: dict[str, dict] = {}
+        self.status_path = status_path(cfg)
+        self.settle_every = int(cfg.get("demo", "settle_every_sweeps", default=10))
         self.obs = ObsStore()
         self.high_rate_source = cfg.get("feeds", "high_rate_source", default="iem_1min")
         self.workers = int(cfg.get("feeds", "sweep_workers", default=6))
@@ -61,12 +82,19 @@ class Harness:
         for series, (station, _tz) in self.cfg.cities.items():
             try:
                 for m in self.client.markets(series, status="open"):
-                    if parse_strike(m.get("title", "")):
+                    # A market with no ticker or an unparseable title is skipped, not
+                    # raised on. BUGS.md F6: the external contract can move under us, and
+                    # one malformed row must not end the sweep for twenty cities.
+                    if m.get("ticker") and parse_strike(m.get("title", "")):
                         found[m["ticker"]] = (m, station)
-            except KalshiError as e:
+                self.board.kalshi_ok()
+            except (KalshiError, OSError) as e:
+                self.board.kalshi_failed(f"markets({series}): {e}")
                 self.log.note(f"markets({series}) failed: {e}", series=series)
         self._markets = found
         self._markets_at = time.time()
+        self.board.markets_tracked = len(found)
+        self.board.last_market_update = now_utc()
         self.log.note(f"tracking {len(found)} markets across {len(self.cfg.cities)} cities",
                       markets=len(found))
         return len(found)
@@ -95,14 +123,36 @@ class Harness:
         return added
 
     def poll_obs(self) -> int:
+        """Poll the feed and tell the status board what came back.
+
+        A feed that raises is recorded and swallowed: the trading loop must keep sweeping
+        so the failure is visible on the dashboard rather than ending the process. The
+        freshness check in status.py is what turns "no new observations" into `stale`, so
+        a silent feed cannot look like calm weather.
+        """
         added = 0
-        if hasattr(self.feed, "poll_networks"):
-            for _sta, obs in self.feed.poll_networks().items():
+        seen: set[str] = set()
+        latest_valid = latest_fetch = None
+        try:
+            if hasattr(self.feed, "poll_networks"):
+                batches = self.feed.poll_networks().items()
+            else:
+                since = now_utc() - dt.timedelta(hours=24)
+                batches = ((sta, self.feed.get_obs(sta, since)) for sta in self.stations)
+            for sta, obs in batches:
                 added += self.obs.add(obs)
-        else:
-            since = now_utc() - dt.timedelta(hours=24)
-            for sta in self.stations:
-                added += self.obs.add(self.feed.get_obs(sta, since))
+                if obs:
+                    seen.add(sta)
+                for o in obs:
+                    if latest_valid is None or o.valid_time > latest_valid:
+                        latest_valid = o.valid_time
+                    if latest_fetch is None or o.fetch_time > latest_fetch:
+                        latest_fetch = o.fetch_time
+        except Exception as e:                                    # noqa: BLE001
+            self.board.feed_failed(f"{type(e).__name__}: {e}")
+            self.log.note(f"observation poll failed: {type(e).__name__}: {e}")
+            return 0
+        self.board.feed_ok(added, seen, latest_valid, latest_fetch)
         return added
 
     def window(self, station: str, as_of: dt.datetime) -> ObsWindow:
@@ -131,8 +181,11 @@ class Harness:
 
     def _safe_snapshot(self, ticker: str) -> MarketState | None:
         try:
-            return self._snapshot(ticker)
+            st = self._snapshot(ticker)
+            self.board.kalshi_ok()
+            return st
         except (KalshiError, OSError) as e:
+            self.board.kalshi_failed(f"orderbook({ticker}): {e}")
             self.log.note(f"orderbook({ticker}) failed: {e}", ticker=ticker)
             return None
 
@@ -169,21 +222,28 @@ class Harness:
         that market is done with us. Cheap, once a sweep, and it is what makes the tripwire
         a live instrument rather than a config block.
         """
+        if self.cfg.simulated:
+            n = settle_simulated(self.store, self.client, self.cfg, self.modes, self.log)
+            if n:
+                self.board.note_event("settlement", f"settled {n} simulated position(s)")
+            return n
         if not self.client.can_trade:
             return 0
         try:
             positions = self.client.positions()
         except (KalshiError, OSError) as e:
+            self.board.kalshi_failed(f"positions(): {e}")
             self.log.note(f"settlement sync failed: {e}")
             return 0
+        self.board.kalshi_ok()
         n = 0
         for p in positions:
             raw = p.get("realized_pnl_dollars")
             pnl = float(raw) if raw is not None else float(p.get("realized_pnl") or 0) / 100.0
             if pnl:
-                n += self.store.record_settlement(p["ticker"], pnl)
+                n += self.store.record_settlement(p["ticker"], pnl, self.modes)
         if n:
-            settled, lost = self.store.error_counts()
+            settled, lost = self.store.error_counts(self.modes)
             self.log.note(f"settled {n} order(s); error record now {lost}/{settled}",
                           settled=settled, lost=lost)
         return n
@@ -192,7 +252,10 @@ class Harness:
         if not self._markets or time.time() - self._markets_at > 3600:
             self.refresh_markets()
         self.backfill()
-        self.sync_settlements()
+        # Settlement is a per-ticker request in the simulated modes, so it runs on its own
+        # slower cadence: a sweep is 30s and a market settles once.
+        if not self.cfg.simulated or self.board.sweeps % max(1, self.settle_every) == 0:
+            self.sync_settlements()
         self.poll_obs()
         as_of = now_utc()
         windows = {sta: self.window(sta, as_of) for sta in self.stations}
@@ -218,23 +281,60 @@ class Harness:
             self._seen.add(key)
             fired.append(sig)
             self.handle(sig, st)
+
+        self.board.sweeps += 1
+        self.board.last_sweep = now_utc()
+        self.board.last_sweep_error = None
+        if self.board.sweeps % max(1, self.settle_every) == 0:
+            try:
+                self.marks = mark_open_positions(self.store, self.client, self.modes)
+                self.board.marks = self.marks
+            except Exception as e:                                # noqa: BLE001
+                self.log.note(f"marking open positions failed: {type(e).__name__}: {e}")
         return fired
 
     # ------------------------------------------------------------------ act
     def handle(self, sig: Signal, st: MarketState) -> None:
+        """One fire, from journal to execution. Identical in every mode up to `execute`."""
         sha = self.cfg.sha256
         self.log.signal(sig, self.mode, sha, st.book)
         signal_id = self.store.record_signal(sig, self.mode, sha, st.book)
         self.store.record_book(st.ticker, st.quote_time, st.yes_bid, st.yes_ask, st.book or {})
+
+        self.board.signals_total += 1
+        self.board.last_signal = {
+            "t": now_utc().isoformat(), "ticker": sig.ticker, "station": sig.station,
+            "series": sig.series, "side": sig.side, "threshold": sig.threshold,
+            "confirmed_floor": sig.confirmed_floor, "metar_gap": sig.metar_gap,
+            "entry_cost_cents": round(sig.entry_cost_cents, 1),
+            "fire_valid_time": sig.fire_valid_time.isoformat(),
+            "tradeable": sig.tradeable, "blocked_by": list(sig.blocked_by),
+            "sleeping": sig.sleeping,
+            "reason": (f"confirmed daily max floor {sig.confirmed_floor:.0f}F is past the "
+                       f"{sig.threshold}F lock for this bucket, so it settles "
+                       f"{sig.side.upper()}"),
+            "yes_bid": st.yes_bid, "yes_ask": st.yes_ask, "volume": st.volume,
+        }
         if not sig.tradeable:
+            self.board.note_event("signal_blocked",
+                                  f"{sig.ticker} fired but blocked: {','.join(sig.blocked_by)}")
             return
+        self.board.signals_tradeable += 1
 
         decision = self.risk.approve(sig)
         coid = client_order_id(sig.station, sig.ticker, sig.signal_minute)
         lat = LatencyStamps(obs_valid_time=sig.fire_valid_time,
                             obs_fetch_time=sig.fire_fetch_time,
                             signal_time=sig.signal_time)
+        self.board.last_signal["risk"] = {
+            "approved": decision.approved, "contracts": decision.contracts,
+            "limit_cents": decision.limit_cents,
+            "size_multiplier": decision.size_multiplier,
+            "reasons": list(decision.reasons),
+        }
         if not decision.approved:
+            self.board.risk_refusals += 1
+            self.board.note_event("risk_refused", f"{coid}: {decision.rationale}")
             self.log.order("refused", coid, sig, 0, 0, self.mode, sha,
                            decision.rationale, lat, st.book)
             return
@@ -245,66 +345,92 @@ class Harness:
                                  portfolio_day=self.cfg.portfolio_day(sig.signal_time))
         self.log.order("intent", coid, sig, decision.contracts, decision.limit_cents,
                        self.mode, sha, decision.rationale, lat, st.book)
+        self.execute(coid, sig, decision, lat, st)
 
-        if self.mode != "micro_pilot":
-            self.store.update_order(coid, status="intent")
-            return
-        self.send(coid, sig, decision, lat, st)
+    def execute(self, coid: str, sig: Signal, decision, lat: LatencyStamps,
+                st: MarketState) -> ExecutionResult:
+        """Hand the approved order to whichever executor this mode built.
 
-    def send(self, coid: str, sig: Signal, decision, lat: LatencyStamps,
-             st: MarketState) -> None:
-        if self.dry_run:
-            req = self.client.create_order(sig.ticker, sig.side, decision.contracts,
-                                           decision.limit_cents, coid, dry_run=True)["dry_run"]
-            self.store.update_order(coid, status="dry_run")
-            self.log.order("dry_run", coid, sig, decision.contracts, decision.limit_cents,
-                           self.mode, self.cfg.sha256, decision.rationale, lat, st.book,
-                           {"request": req})
-            print(json.dumps(req, indent=2, default=str), flush=True)
-            return
+        The status written before the call is `sent` only when something really leaves the
+        process. A simulated fill never writes `sent`, so the journal distinguishes an
+        order that was transmitted from one that was imagined -- which matters when the
+        two databases are ever compared.
+        """
+        req = OrderRequest(client_order_id=coid, ticker=sig.ticker, station=sig.station,
+                           side=sig.side, contracts=decision.contracts,
+                           limit_cents=decision.limit_cents, mode=self.mode,
+                           config_sha=self.cfg.sha256)
         sent = now_utc()
-        self.store.update_order(coid, status="sent", order_sent_time=sent)
-        try:
-            resp = self.client.create_order(sig.ticker, sig.side, decision.contracts,
-                                            decision.limit_cents, coid)
-        except KalshiError as e:
-            self.store.update_order(coid, status="rejected", reject_code=str(e.code or e.status),
-                                    ack_time=now_utc())
-            self.log.order("rejected", coid, sig, decision.contracts, decision.limit_cents,
-                           self.mode, self.cfg.sha256, decision.rationale,
-                           LatencyStamps(lat.obs_valid_time, lat.obs_fetch_time, lat.signal_time,
-                                         sent, now_utc()),
-                           st.book, {"error": str(e), "reject_code": e.code, "http": e.status})
-            return
+        if self.executor.can_place_real_orders and not self.dry_run:
+            self.store.update_order(coid, status="sent", order_sent_time=sent)
+
+        res = self.executor.execute(req, st.book)
+
         ack = now_utc()
-        order = resp.get("order", resp)
-        # v2 shape: fill_count / remaining_count / average_fill_price, all fixed-point
-        # strings in contracts and dollars.
-        filled = float(order.get("fill_count") or order.get("taker_fill_count") or 0)
-        avg = order.get("average_fill_price")
-        status = "filled" if filled >= decision.contracts else ("partial" if filled else "acked")
-        self.store.update_order(coid, status=status, ack_time=ack,
-                                exchange_order_id=order.get("order_id"),
-                                filled_contracts=filled,
-                                avg_fill_cents=(float(avg) * 100 if avg else None),
-                                fill_time=ack if filled else None)
-        self.log.order(status, coid, sig, decision.contracts, decision.limit_cents,
-                       self.mode, self.cfg.sha256, decision.rationale,
-                       LatencyStamps(lat.obs_valid_time, lat.obs_fetch_time, lat.signal_time,
-                                     sent, ack, ack if filled else None),
-                       st.book, {"response": order, "filled_contracts": filled})
+        fields: dict = {"status": res.status}
+        if res.exchange_order_id:
+            fields["exchange_order_id"] = res.exchange_order_id
+        if res.reject_code:
+            fields["reject_code"] = res.reject_code
+        if res.status in ("filled", "partial", "acked", "rejected"):
+            fields["ack_time"] = ack
+        if res.filled_contracts:
+            fields["filled_contracts"] = res.filled_contracts
+            fields["avg_fill_cents"] = res.avg_fill_cents
+            fields["fill_time"] = ack
+        self.store.update_order(coid, **fields)
+
+        stamps = LatencyStamps(
+            lat.obs_valid_time, lat.obs_fetch_time, lat.signal_time,
+            sent if res.status != "intent" else None,
+            ack if res.status in ("filled", "partial", "acked", "rejected") else None,
+            ack if res.filled_contracts else None)
+        self.log.order(res.status, coid, sig, decision.contracts, decision.limit_cents,
+                       self.mode, self.cfg.sha256, decision.rationale, stamps, st.book,
+                       {"executor": self.executor.name, "simulated": res.simulated,
+                        "filled_contracts": res.filled_contracts,
+                        "avg_fill_cents": res.avg_fill_cents, **res.detail})
+
+        if res.status == "rejected":
+            self.board.orders_rejected += 1
+            self.board.errors_total += 1
+        elif res.status in ("filled", "partial"):
+            self.board.orders_simulated += 1
+        self.board.last_order = {
+            "t": ack.isoformat(), "client_order_id": coid, "ticker": sig.ticker,
+            "side": sig.side, "contracts": decision.contracts,
+            "limit_cents": decision.limit_cents,
+            "notional_usd": round(req.notional_usd, 2), "status": res.status,
+            "filled_contracts": res.filled_contracts, "avg_fill_cents": res.avg_fill_cents,
+            "simulated": res.simulated, "executor": self.executor.name,
+            "reject_code": res.reject_code,
+        }
+        self.board.note_event(
+            "order",
+            f"{'SIMULATED ' if res.simulated else ''}{res.status.upper()} {coid} "
+            f"{decision.contracts}@{decision.limit_cents}c")
+        if res.status == "dry_run":
+            print(json.dumps(res.detail.get("request", {}), indent=2, default=str), flush=True)
+        return res
 
     # ------------------------------------------------------------------ loop
     def run(self, iterations: int | None = None) -> None:
         period = float(self.cfg.get("feeds", "poll_interval_s", default=30))
-        if self.mode == "micro_pilot" and not self.dry_run:
+        if self.mode in ("micro_pilot", "live") and not self.dry_run:
             # Phase 1: reconcile before trading, refuse and exit non-zero on a break.
             from .reconcile import reconcile_or_refuse
             reconcile_or_refuse(self.store, self.client, self.cfg, self.log)
-        self.log.note(f"start mode={self.mode} config={self.cfg.sha256[:12]} "
+        self.log.note(f"start mode={self.mode} executor={self.executor.name} "
+                      f"real_orders={self.executor.can_place_real_orders} "
+                      f"config={self.cfg.sha256[:12]} "
                       f"feed={getattr(self.feed, 'name', '?')} trading={self.client.can_trade} "
                       f"exchange={'DEMO' if self.client.demo else 'production'}"
                       + (" DRY RUN: requests are signed and then discarded" if self.dry_run else ""))
+        for line in self.cfg.env_overrides:
+            self.log.note(f"config override (tighten-only): {line}")
+        halted, why = arming.halted(self.cfg)
+        if halted:
+            self.log.note(f"HALT FILE PRESENT: {why} -- no order will be approved")
         if self.high_rate_source == "iem_metar":
             self.log.note("PLUMBING ONLY: the despike is running on hourly METARs, so "
                           "'3-of-10min' is 3 of the last 10 hourly observations -- a "
@@ -318,7 +444,14 @@ class Harness:
                 if fired:
                     self.log.note(f"sweep fired {len(fired)}", fires=len(fired))
             except Exception as e:                                  # noqa: BLE001
+                self.board.sweep_errors += 1
+                self.board.errors_total += 1
+                self.board.last_sweep_error = f"{type(e).__name__}: {e}"
                 self.log.note(f"sweep error: {type(e).__name__}: {e}")
+            try:
+                self.board.write(self.status_path)
+            except OSError as e:                                    # noqa: BLE001
+                self.log.note(f"status snapshot write failed: {e}")
             i += 1
             if iterations is None or i < iterations:
                 time.sleep(max(1.0, period - (time.time() - t0)))

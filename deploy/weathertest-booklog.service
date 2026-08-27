@@ -1,0 +1,40 @@
+[Unit]
+Description=weathertest order-book collector (the 14-day depth dataset)
+Documentation=file:/opt/weathertest/DEPLOY.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=weathertest
+Group=weathertest
+WorkingDirectory=/opt/weathertest
+EnvironmentFile=/etc/weathertest/env
+ExecStart=/usr/bin/python3 /opt/weathertest/run.py booklog
+
+# This is the unit that matters most. It gates every open research question, it needs
+# fourteen days of wall clock that cannot be compressed, and it has already died silently
+# once. Restart on ANY exit, including the clean low-disk self-stop (exit 1), because a
+# collector that has stopped is the failure regardless of how politely it stopped.
+Restart=always
+RestartSec=30
+StartLimitIntervalSec=0
+
+# SIGTERM lets it close the current gzip member instead of truncating it.
+KillSignal=SIGTERM
+TimeoutStopSec=45
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/weathertest
+RestrictSUIDSGID=true
+LockPersonality=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=weathertest-booklog
+
+[Install]
+WantedBy=multi-user.target

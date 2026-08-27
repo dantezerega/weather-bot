@@ -1,0 +1,34 @@
+[Unit]
+Description=weathertest dashboard and health endpoint (loopback only)
+Documentation=file:/opt/weathertest/DEPLOY.md
+After=network-online.target
+
+[Service]
+Type=simple
+User=weathertest
+Group=weathertest
+WorkingDirectory=/opt/weathertest
+EnvironmentFile=/etc/weathertest/env
+# Its own unit, reading the status snapshot off disk rather than talking to the trader:
+# a trader restart does not take the dashboard down, and a hung trader shows up in it as
+# `trader: stale` instead of a page that will not load.
+ExecStart=/usr/bin/python3 /opt/weathertest/run.py dashboard
+
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/weathertest
+RestrictSUIDSGID=true
+# The dashboard never needs to send anything; it only reads files and binds loopback.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=weathertest-dashboard
+
+[Install]
+WantedBy=multi-user.target

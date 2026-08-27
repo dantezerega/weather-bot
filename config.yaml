@@ -6,7 +6,13 @@
 version: 1
 frozen_from: "PRECOMMIT.md 2026-08-26"
 
-mode: paper                 # paper | micro_pilot | replay
+mode: demo                  # demo | paper | micro_pilot | live | replay
+                            # DEMO IS THE DEFAULT AND IS NOT NEGOTIABLE BY ACCIDENT.
+                            # `live` additionally requires LIVE_TRADING_ENABLED=true, a
+                            # valid arming token bound to this file's sha256, no halt
+                            # file, and resolvable production credentials. See the `live`
+                            # section below and wxbot/arming.py.
+                            # TRADING_MODE in the environment overrides this line.
 
 signal:
   # PRECOMMIT "Starting configuration": 3-of-10min despike, haircut 0, entry cost < 85c,
@@ -185,7 +191,63 @@ kalshi:
 storage:
   db_path: "state/wxbot.sqlite3"
   demo_db_path: "state/wxbot-demo.sqlite3"   # one journal per exchange, by construction
+  sim_db_path: "state/wxbot-sim.sqlite3"     # DEMO MODE's journal. Separate from both
+                                    # production and the Kalshi demo exchange: a simulated
+                                    # fill must never appear in a reconciliation against a
+                                    # real account, nor in the error tripwire's denominator.
   log_dir: "logs"
+  status_path: "state/status.json"  # snapshot rewritten after every sweep; the dashboard
+                                    # and `run.py status` read this, not the process, so a
+                                    # hung trader reads as a stale snapshot.
+
+# ---------------------------------------------------------------------------
+# OPERATIONS. Nothing below this line is a research parameter: no number here was
+# tuned against the backtest and none of it can change what the rule does. Frozen
+# strategy numbers are all above.
+# ---------------------------------------------------------------------------
+
+demo:
+  # Demo mode runs the production signal, the production risk layer and the production
+  # journal, and swaps only the executor. Fills are computed by walking the real resting
+  # book (wxbot/execution.py:simulate_fill).
+  assume_full_depth: false   # true would fill every order at its limit regardless of the
+                             # book. That is the assumption the whole project is trying to
+                             # test, so it stays false: demo must be able to show us a
+                             # partial fill or no fill at all.
+  slippage_cents: 0.0        # added to the simulated average fill, never past the limit.
+                             # 0 is the honest default: we have no measurement to justify
+                             # any other number, and inventing one would look like data.
+  settle_every_sweeps: 10    # settlement and position marking are per-ticker requests;
+                             # a market settles once, a sweep is 30s.
+
+health:
+  obs_max_age_s: 10800       # NOT-IN-PRECOMMIT. The live feed is hourly METAR, so three
+                             # hours of silence is the point at which "quiet" becomes
+                             # "broken". Tighten this to ~600 when a 1-minute feed lands.
+  kalshi_max_age_s: 600      # no successful Kalshi request in 10 minutes = stale
+  snapshot_max_age_s: 180    # the trading loop rewrites the snapshot every sweep (30s);
+                             # six missed sweeps means the loop is not running
+
+booklog:
+  # The order-book dataset. HANDOFF.md §10.1: fourteen days, and it gates every open
+  # research question. Default points at the existing research collection so nothing that
+  # has already been gathered is orphaned; WX_BOOKLOG_DIR overrides it on the VPS.
+  out_dir: "~/all_repos/weathertest/booklog"
+  stall_seconds: 720         # 12 minutes without growth during active hours = stale.
+                             # Matches tools/booklog_supervisor.py's STALL_MIN.
+
+dashboard:
+  host: "127.0.0.1"          # loopback. Remote access is an SSH tunnel, not an open port.
+  port: 8787
+  token: null                # optional bearer token; only relevant if host is widened,
+                             # and not a substitute for the firewall.
+  in_process: true           # serve the dashboard from the trading process in the
+                             # simulated modes, so `run.py demo` is one command.
+
+live:
+  arm_file: "state/live-arm.json"   # written by `run.py arm-live`, mode 600, expires
+  halt_file: "state/HALT"           # the emergency stop; refuses orders in EVERY mode
+  max_arm_hours: 72
 
 cities:
   # series_ticker: [station, tz]. 7 in-sample + 13 OOS, exactly as the research used them.

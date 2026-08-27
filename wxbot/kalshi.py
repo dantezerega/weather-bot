@@ -61,12 +61,17 @@ class RateLimiter:
 class KalshiClient:
     def __init__(self, base_url: str = DEFAULT_BASE, key_id: str | None = None,
                  private_key_path: str | None = None, timeout: int = 20,
-                 requests_per_second: float = 8.0, retries_429: int = 3) -> None:
+                 requests_per_second: float = 8.0, retries_429: int = 3,
+                 allow_orders: bool = False) -> None:
         self.base = base_url.rstrip("/")
         self.timeout = timeout
         self.limiter = RateLimiter(requests_per_second)
         self.retries_429 = retries_429
         self.demo = "demo" in self.base
+        self.allow_orders = bool(allow_orders)
+        """Last line of defence under the executor split. A client built for market data
+        refuses to send an order even if some future caller reaches past DemoExecutor and
+        calls create_order() directly. Set only by from_config(trading=True)."""
         self.key_id = key_id
         self._key = None
         if key_id and private_key_path:
@@ -98,7 +103,7 @@ class KalshiClient:
             raise KalshiError(0, f"trading requested against {where} but {id_env} / {key_env} "
                                  f"are not both set (demo and production keys are separate; "
                                  f"a demo key will not authenticate against production)")
-        c = cls(base, kid, pkp, requests_per_second=rps)
+        c = cls(base, kid, pkp, requests_per_second=rps, allow_orders=trading)
         c.demo = demo
         return c
 
@@ -196,6 +201,12 @@ class KalshiClient:
     def orderbook(self, ticker: str) -> dict:
         return self._request("GET", f"/markets/{ticker}/orderbook")
 
+    def market(self, ticker: str) -> dict:
+        """One market, unauthenticated. `status` and `result` are how demo mode settles a
+        simulated position without an account: the exchange publishes the outcome whether
+        or not anybody held it."""
+        return self._request("GET", f"/markets/{ticker}").get("market", {})
+
     # ---------------------------------------------------------------- trading
     def create_order(self, ticker: str, side: str, count: int, price_cents: int,
                      client_order_id: str, action: str = "buy",
@@ -233,6 +244,11 @@ class KalshiClient:
         if dry_run:
             return {"dry_run": self.build_request("POST", ORDERS_PATH, body=body,
                                                   reveal_signature=reveal_signature)}
+        if not self.allow_orders:
+            raise KalshiError(0, "this KalshiClient was not built for trading "
+                                 "(allow_orders is False): a market-data client cannot "
+                                 "place an order. Build it with from_config(trading=True).",
+                              "orders_not_allowed")
         return self._request("POST", ORDERS_PATH, body=body)
 
     def cancel_order(self, order_id: str) -> dict:
@@ -266,6 +282,28 @@ class KalshiClient:
 
 
 # -------------------------------------------------------------------- shaping
+
+def book_levels(book: dict) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """(yes_levels, no_levels) as (price_dollars, contracts), best price first.
+
+    Accepts either a raw /orderbook response or the inner book that MarketState carries,
+    and normalises Kalshi's two shapes: `*_dollars` levels are already in dollars, the
+    legacy `yes`/`no` levels are in cents. Both sides are *bids* -- Kalshi has no ask
+    book; an offer to sell YES is a bid on NO.
+    """
+    ob = book.get("orderbook_fp") or book.get("orderbook") or book or {}
+    scale = 1.0 if ("yes_dollars" in ob or "no_dollars" in ob) else 100.0
+    def side(*names):
+        raw = None
+        for n in names:
+            if ob.get(n):
+                raw = ob[n]
+                break
+        out = [(float(p) / scale, float(q)) for p, q in (raw or []) if float(q) > 0]
+        out.sort(key=lambda pq: -pq[0])
+        return out
+    return side("yes_dollars", "yes"), side("no_dollars", "no")
+
 
 def best_prices(book: dict) -> tuple[float, float]:
     """(yes_bid, yes_ask) in dollars from a Kalshi orderbook.
