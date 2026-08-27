@@ -51,10 +51,19 @@ CREATE TABLE IF NOT EXISTS orders (
   exchange_order_id TEXT, reject_code TEXT,
   filled_contracts REAL DEFAULT 0, avg_fill_cents REAL,
   obs_valid_time TEXT NOT NULL, obs_fetch_time TEXT NOT NULL, signal_time TEXT NOT NULL,
+  -- Daily limits name their clock explicitly: city_day is the city's local calendar day
+  -- (the one Kalshi settles on), portfolio_day is the single exchange-clock day used for
+  -- portfolio-wide limits. Deriving either from substr(signal_time) was an off-by-one
+  -- waiting for a Denver evening.
+  city_day TEXT NOT NULL DEFAULT '', portfolio_day TEXT NOT NULL DEFAULT '',
   order_sent_time TEXT, ack_time TEXT, fill_time TEXT,
   rationale TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS ix_orders_day ON orders(substr(signal_time,1,10));
+CREATE TABLE IF NOT EXISTS kill_switch_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  level TEXT NOT NULL,                  -- full | halved | stopped
+  reason TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS books (
   id INTEGER PRIMARY KEY, ticker TEXT NOT NULL, quote_time TEXT NOT NULL,
@@ -73,6 +82,14 @@ def client_order_id(station: str, ticker: str, signal_minute: str) -> str:
     return f"wx-{station}-{ticker}-{signal_minute}"
 
 
+# Indexes over columns that arrive by migration must be created after it runs: on an old
+# database the column does not exist yet and the whole schema script would abort.
+POST_MIGRATION_SCHEMA = """
+CREATE INDEX IF NOT EXISTS ix_orders_day ON orders(portfolio_day);
+CREATE INDEX IF NOT EXISTS ix_orders_city_day ON orders(station, city_day);
+"""
+
+
 class Store:
     def __init__(self, path: str) -> None:
         self.path = os.path.abspath(os.path.expanduser(path))
@@ -83,6 +100,7 @@ class Store:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.executescript(SCHEMA)
         self._migrate()
+        self.db.executescript(POST_MIGRATION_SCHEMA)
 
     def _migrate(self) -> None:
         """Additive migrations only. A journal that cannot be read after an upgrade is a
@@ -90,6 +108,10 @@ class Store:
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(signals)")}
         if "volume_ok" not in have:
             self.db.execute("ALTER TABLE signals ADD COLUMN volume_ok INTEGER NOT NULL DEFAULT 0")
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(orders)")}
+        for col in ("city_day", "portfolio_day"):
+            if col not in have:
+                self.db.execute(f"ALTER TABLE orders ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
 
     # ---------------------------------------------------------------- writes
     def record_signal(self, sig: Signal, mode: str, config_sha: str,
@@ -122,18 +144,20 @@ class Store:
         return row is not None
 
     def record_intent(self, coid: str, signal_id: int, sig: Signal, contracts: int,
-                      limit_cents: float, mode: str, config_sha: str, rationale: str) -> None:
+                      limit_cents: float, mode: str, config_sha: str, rationale: str,
+                      city_day: str, portfolio_day: str) -> None:
         now = now_utc().isoformat()
         self.db.execute(
             """INSERT OR IGNORE INTO orders
                (client_order_id, signal_id, ticker, station, side, contracts,
                 limit_price_cents, notional_usd, mode, config_sha, status,
-                obs_valid_time, obs_fetch_time, signal_time, rationale, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,'intent',?,?,?,?,?,?)""",
+                obs_valid_time, obs_fetch_time, signal_time, city_day, portfolio_day,
+                rationale, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,'intent',?,?,?,?,?,?,?,?)""",
             (coid, signal_id, sig.ticker, sig.station, sig.side, contracts, limit_cents,
              contracts * limit_cents / 100.0, mode, config_sha,
              sig.fire_valid_time.isoformat(), sig.fire_fetch_time.isoformat(),
-             sig.signal_time.isoformat(), rationale, now, now))
+             sig.signal_time.isoformat(), city_day, portfolio_day, rationale, now, now))
 
     def update_order(self, coid: str, **fields) -> None:
         if not fields:
@@ -150,23 +174,36 @@ class Store:
                         (ticker, utc(quote_time).isoformat(), yes_bid, yes_ask, json.dumps(book)))
 
     # ---------------------------------------------------------------- reads
-    def day_notional(self, day: str, modes: tuple[str, ...] = ("micro_pilot",)) -> float:
+    def day_notional(self, portfolio_day: str,
+                     modes: tuple[str, ...] = ("micro_pilot",)) -> float:
         q = ("SELECT COALESCE(SUM(notional_usd),0) n FROM orders "
-             f"WHERE substr(signal_time,1,10)=? AND status!='rejected' AND mode IN "
+             f"WHERE portfolio_day=? AND status!='rejected' AND mode IN "
              f"({','.join('?' * len(modes))})")
-        return float(self.db.execute(q, (day, *modes)).fetchone()["n"])
+        return float(self.db.execute(q, (portfolio_day, *modes)).fetchone()["n"])
 
     def lifetime_notional(self, modes: tuple[str, ...] = ("micro_pilot",)) -> float:
         q = ("SELECT COALESCE(SUM(notional_usd),0) n FROM orders "
              f"WHERE status!='rejected' AND mode IN ({','.join('?' * len(modes))})")
         return float(self.db.execute(q, modes).fetchone()["n"])
 
-    def city_day_contracts(self, station: str, day: str,
+    def city_day_contracts(self, station: str, city_day: str,
                            modes: tuple[str, ...] = ("micro_pilot",)) -> int:
         q = ("SELECT COALESCE(SUM(contracts),0) c FROM orders "
-             "WHERE station=? AND substr(signal_time,1,10)=? AND status!='rejected' "
+             "WHERE station=? AND city_day=? AND status!='rejected' "
              f"AND mode IN ({','.join('?' * len(modes))})")
-        return int(self.db.execute(q, (station, day, *modes)).fetchone()["c"])
+        return int(self.db.execute(q, (station, city_day, *modes)).fetchone()["c"])
+
+    # ------------------------------------------------------------ kill switch state
+    def kill_switch_level(self) -> str:
+        row = self.db.execute("SELECT level FROM kill_switch_state WHERE id=1").fetchone()
+        return row["level"] if row else "full"
+
+    def set_kill_switch_level(self, level: str, reason: str) -> None:
+        self.db.execute(
+            "INSERT INTO kill_switch_state (id, level, reason, updated_at) VALUES (1,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET level=excluded.level, reason=excluded.reason, "
+            "updated_at=excluded.updated_at",
+            (level, reason, now_utc().isoformat()))
 
     def recent_fire_keys(self, since: dt.datetime) -> set[tuple[str, str]]:
         """(ticker, signal_minute) already journalled -- re-loaded on boot so a restart

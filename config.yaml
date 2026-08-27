@@ -43,6 +43,20 @@ risk:
     per_fire_contracts: 5          # spec Phase 0.4
     total_notional_usd: 250        # spec Phase 0.4
 
+boundaries:
+  # NOT-IN-PRECOMMIT (set 2026-08-27). Every daily limit needs to name its clock, or the
+  # code quietly means something the document does not.
+  city_day_tz: local               # per-city-day cap counts in the CITY's local calendar
+                                   # day, because that is the day Kalshi settles the
+                                   # market on. UTC days break at 18:00 in Denver and
+                                   # 17:00 in Los Angeles -- mid-afternoon, mid-session.
+  portfolio_day_tz: "America/New_York"   # portfolio-wide limits (daily notional, loss
+                                   # breaker) need ONE clock across 20 cities; ET is the
+                                   # exchange's.
+  kill_switch_week_anchor: "2026-06-27"  # weeks are 7-day blocks from here, matching the
+                                   # recovered baseline definition -- not trailing windows
+                                   # from whenever the bot happens to look.
+
 kill_switch:
   # PRECOMMIT "Kill switch". Fraction of rule fires where entry cost < 85c at fire time.
   # Denominator: every fire that cleared the volume floor, gap filter IGNORED. Recovered
@@ -52,7 +66,12 @@ kill_switch:
   # and would trip this switch within weeks with the edge intact.
   halve_size_below: 0.24
   stop_trading_below: 0.20
-  consecutive_weeks: 2
+  consecutive_weeks: 2             # 2 weeks below cuts size; 2 weeks back above restores
+  restore_consecutive_weeks: 2     # NOT-IN-PRECOMMIT (set 2026-08-27). Cut fast, restore
+                                   # slow: a dip of unknown cause should cost size
+                                   # immediately and give it back only on evidence.
+                                   # Recovery is measured over the same population as the
+                                   # trip, so it cannot be gamed by narrowing the sample.
   baseline_weekly: [0.26, 0.32, 0.31, 0.29, 0.27, 0.27, 0.32, 0.30, 0.29]
 
 fees:

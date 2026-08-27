@@ -30,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
                                         "show-config"])
     ap.add_argument("--config", default="config.yaml")
     ap.add_argument("--iterations", type=int, default=None, help="sweeps before exiting")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="micro-pilot: sign and construct every order, print it, send none")
     ap.add_argument("--start", help="replay start date (YYYY-MM-DD)")
     ap.add_argument("--end", help="replay end date (YYYY-MM-DD)")
     ap.add_argument("--series", nargs="*", help="restrict replay to these series tickers")
@@ -81,7 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     mode = "paper" if a.command == "paper" else "micro_pilot"
     cfg = dataclasses.replace(cfg, mode=mode)
     try:
-        h = Harness(cfg, oplog=OpLog(cfg.get("storage", "log_dir", default="logs")))
+        h = Harness(cfg, oplog=OpLog(cfg.get("storage", "log_dir", default="logs")),
+                    dry_run=a.dry_run)
     except KalshiError as e:
         print(f"cannot start {mode}: {e}", file=sys.stderr)
         return 2

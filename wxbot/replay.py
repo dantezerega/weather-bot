@@ -178,8 +178,15 @@ def city_day_windows(feed: IEMArchiveFeed, station: str, tz: str, start: dt.date
 
 def replay_range(cfg: Config, start: dt.date, end: dt.date,
                  series_filter: tuple[str, ...] | None = None,
-                 volume_at_fire: bool | None = None) -> list[tuple[Signal, dict]]:
-    """Every fire the frozen rule produces over [start, end], with its market json."""
+                 volume_at_fire: bool | None = None,
+                 require_settled: bool = True) -> list[tuple[Signal, dict]]:
+    """Every fire the frozen rule produces over [start, end], with its market json.
+
+    `require_settled` keeps only markets that settled yes/no, because scoring a fire needs
+    an outcome. It is still a selection on information from after the decision (the same
+    shape as bug #7, milder), so anything counting *fires* rather than scoring them --
+    the kill switch's denominator, for instance -- should pass False.
+    """
     if volume_at_fire is None:
         volume_at_fire = bool(cfg.get("feeds", "replay", "volume_at_fire", default=True))
     cache = cfg.get("feeds", "cache_dir", default=None)
@@ -205,7 +212,7 @@ def replay_range(cfg: Config, start: dt.date, end: dt.date,
             by_day.setdefault(d, []).append(m)
         for day, window in sorted(windows.items()):
             for m in by_day.get(day, []):
-                if m.get("result") not in ("yes", "no"):
+                if require_settled and m.get("result") not in ("yes", "no"):
                     continue
                 sig = replay_market(cfg, window, m, series, station, kalshi,
                                     volume_at_fire=volume_at_fire)

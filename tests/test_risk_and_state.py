@@ -23,6 +23,21 @@ def signal(ticker="KXHIGHNY-26AUG20-B80.5", cost=40.0, tradeable=True, station="
                   blocked_by=tuple(blocked), sleeping=sleeping)
 
 
+def intent(store, cfg, coid, sid, sig, contracts, price, mode):
+    """record_intent with the day fields the risk layer will query on."""
+    store.record_intent(coid, sid, sig, contracts, price, mode, cfg.sha256, "seed",
+                        city_day=cfg.city_day(sig.station, sig.fire_valid_time),
+                        portfolio_day=cfg.portfolio_day(sig.signal_time))
+
+
+def block_start(cfg, index_back: int, as_of: dt.datetime) -> dt.datetime:
+    """Start of the Nth completed 7-day block before `as_of`, from the config anchor."""
+    from wxbot.risk import week_block
+    idx = week_block(cfg.kill_switch.week_anchor, as_of.date()) - 1 - index_back
+    return dt.datetime.combine(cfg.kill_switch.week_anchor + dt.timedelta(days=7 * idx),
+                               dt.time(12, 0), tzinfo=dt.UTC)
+
+
 @pytest.fixture
 def store(tmp_path):
     s = Store(str(tmp_path / "t.sqlite3"))
@@ -44,7 +59,7 @@ def test_micro_pilot_total_notional_is_a_hard_stop(cfg, store):
     sig = signal(cost=80.0)
     sid = store.record_signal(sig, "micro_pilot", cfg.sha256, None)
     # burn the $250 budget: 313 contracts at 80c
-    store.record_intent("prior", sid, sig, 313, 80.0, "micro_pilot", cfg.sha256, "seed")
+    intent(store, cfg, "prior", sid, sig, 313, 80.0, "micro_pilot")
     d = r.approve(sig, as_of=T)
     assert not d.approved and any("notional_cap" in x for x in d.reasons)
 
@@ -53,7 +68,7 @@ def test_per_city_day_cap(cfg, store):
     r = RiskLayer(cfg, store, "live")
     sig = signal(cost=40.0)
     sid = store.record_signal(sig, "live", cfg.sha256, None)
-    store.record_intent("prior", sid, sig, 500, 40.0, "live", cfg.sha256, "seed")
+    intent(store, cfg, "prior", sid, sig, 500, 40.0, "live")
     d = r.approve(sig, as_of=T)
     assert not d.approved and any("city_day_cap" in x for x in d.reasons)
 
@@ -73,7 +88,7 @@ def test_duplicate_fire_is_refused(cfg, store):
     sig = signal()
     coid = client_order_id(sig.station, sig.ticker, sig.signal_minute)
     sid = store.record_signal(sig, "micro_pilot", cfg.sha256, None)
-    store.record_intent(coid, sid, sig, 5, 40.0, "micro_pilot", cfg.sha256, "first")
+    intent(store, cfg, coid, sid, sig, 5, 40.0, "micro_pilot")
     d = r.approve(sig, as_of=T)
     assert not d.approved and any(x.startswith("duplicate_") for x in d.reasons)
 
@@ -90,7 +105,7 @@ def test_intent_write_is_idempotent(cfg, store):
     coid = client_order_id(sig.station, sig.ticker, sig.signal_minute)
     sid = store.record_signal(sig, "micro_pilot", cfg.sha256, None)
     for _ in range(3):
-        store.record_intent(coid, sid, sig, 5, 40.0, "micro_pilot", cfg.sha256, "r")
+        intent(store, cfg, coid, sid, sig, 5, 40.0, "micro_pilot")
     assert store.lifetime_notional(("micro_pilot",)) == pytest.approx(5 * 0.40)
 
 
@@ -102,8 +117,10 @@ def test_kill_switch_halves_then_stops(cfg, store):
 
     def seed(week: int, n: int, sleeping: int) -> None:
         """Fires the config would have traded but for the price: cheap ones are
-        `sleeping`, the rest were blocked by the cost ceiling alone."""
-        base = as_of - dt.timedelta(days=7 * week + 1)
+        `sleeping`, the rest were blocked by the cost ceiling alone. Placed inside the
+        Nth completed 7-day block from the config's anchor, which is what the kill switch
+        actually reads."""
+        base = block_start(cfg, week, as_of)
         for i in range(n):
             t = base - dt.timedelta(minutes=i)
             cheap = i < sleeping
@@ -201,10 +218,10 @@ def test_live_daily_notional_cap_binds(cfg, store):
     r = RiskLayer(loose, store, "live")
     sig = signal(cost=40.0)
     sid = store.record_signal(sig, "live", cfg.sha256, None)
-    store.record_intent("prior", sid, sig, 3600, 40.0, "live", cfg.sha256, "seed")  # $1,440
+    intent(store, cfg, "prior", sid, sig, 3600, 40.0, "live")
     d = r.approve(signal(ticker="KXHIGHNY-26AUG20-B82.5", cost=40.0), as_of=T)
     assert d.approved and d.contracts == 150      # $60 of room left at 40c
-    store.record_intent("prior2", sid, sig, 200, 40.0, "live", cfg.sha256, "seed")
+    intent(store, cfg, "prior2", sid, sig, 200, 40.0, "live")
     d = r.approve(signal(ticker="KXHIGHNY-26AUG20-B84.5", cost=40.0), as_of=T)
     assert not d.approved and any("notional_cap" in x for x in d.reasons)
 
@@ -216,7 +233,7 @@ def test_loss_breaker_binds_before_the_notional_cap(cfg, store):
     r = RiskLayer(cfg, store, "live")
     sig = signal(cost=50.0)
     sid = store.record_signal(sig, "live", cfg.sha256, None)
-    store.record_intent("burn", sid, sig, 1420, 50.0, "live", cfg.sha256, "seed")   # $710
+    intent(store, cfg, "burn", sid, sig, 1420, 50.0, "live")
     d = r.approve(signal(ticker="KXHIGHNY-26AUG20-B88.5", cost=50.0), as_of=T)
     reasons = " ".join(d.reasons)
     assert "daily_loss_breaker" in reasons and "notional_cap" not in reasons
@@ -229,6 +246,118 @@ def test_daily_loss_breaker_stops_the_day(cfg, store):
     r = RiskLayer(cfg, store, "live")
     sig = signal(cost=65.0)
     sid = store.record_signal(sig, "live", cfg.sha256, None)
-    store.record_intent("burn", sid, sig, 1100, 65.0, "live", cfg.sha256, "seed")   # $715
+    intent(store, cfg, "burn", sid, sig, 1100, 65.0, "live")
     d = r.approve(signal(ticker="KXHIGHNY-26AUG20-B86.5", cost=65.0), as_of=T)
     assert not d.approved and any("daily_loss_breaker" in x for x in d.reasons)
+
+
+# ------------------------------------------------------------------ day boundaries
+
+def test_city_day_cap_counts_the_city_local_day_not_utc(cfg, store):
+    """A Denver fire at 19:30 MDT is 01:30Z the NEXT UTC day. Counting UTC days would
+    hand the city a fresh 500-contract allowance mid-session, every evening."""
+    evening = dt.datetime(2026, 8, 20, 1, 30, tzinfo=dt.UTC)      # 19:30 MDT on Aug 19
+    afternoon = dt.datetime(2026, 8, 19, 21, 0, tzinfo=dt.UTC)    # 15:00 MDT on Aug 19
+    assert cfg.city_day("DEN", evening) == cfg.city_day("DEN", afternoon) == "2026-08-19"
+    assert evening.date().isoformat() != afternoon.date().isoformat()   # UTC disagrees
+
+    r = RiskLayer(cfg, store, "live")
+    first = signal(ticker="KXHIGHDEN-26AUG19-B90.5", station="DEN", fire=afternoon)
+    sid = store.record_signal(first, "live", cfg.sha256, None)
+    intent(store, cfg, "den-1", sid, first, 500, 40.0, "live")
+
+    later = signal(ticker="KXHIGHDEN-26AUG19-T91", station="DEN", fire=evening)
+    d = r.approve(later, as_of=evening)
+    assert not d.approved and any("city_day_cap" in x for x in d.reasons)
+
+
+def test_city_day_cap_is_per_city(cfg, store):
+    when = dt.datetime(2026, 8, 19, 21, 0, tzinfo=dt.UTC)
+    den = signal(ticker="KXHIGHDEN-26AUG19-B90.5", station="DEN", fire=when)
+    sid = store.record_signal(den, "live", cfg.sha256, None)
+    intent(store, cfg, "den-1", sid, den, 500, 40.0, "live")
+    other = signal(ticker="KXHIGHMIA-26AUG19-B90.5", station="MIA", fire=when)
+    d = RiskLayer(cfg, store, "live").approve(other, as_of=when)
+    assert d.approved and d.contracts == 500
+
+
+def test_portfolio_day_is_one_clock_for_all_cities(cfg):
+    t = dt.datetime(2026, 8, 20, 1, 30, tzinfo=dt.UTC)
+    assert cfg.portfolio_day(t) == "2026-08-19"          # 21:30 ET, still Aug 19
+    assert cfg.portfolio_day(dt.datetime(2026, 8, 20, 5, 0, tzinfo=dt.UTC)) == "2026-08-20"
+
+
+# ------------------------------------------------------------------ hysteresis
+
+def test_kill_switch_cuts_fast_and_restores_slow(cfg, store):
+    """Two weeks below cuts; one good week does not undo it; two good weeks restore one
+    step at a time."""
+    r = micro(cfg, store)
+    as_of = T
+
+    def seed(week: int, n: int, sleeping: int) -> None:
+        base = block_start(cfg, week, as_of)
+        for i in range(n):
+            cheap = i < sleeping
+            store.record_signal(
+                signal(ticker=f"H{week}-{i}", fire=base + dt.timedelta(minutes=i),
+                       sleeping=cheap, cost=40.0 if cheap else 92.0, tradeable=cheap,
+                       blocked=() if cheap else ("entry_cost_92c_>=_85c",)),
+                "micro_pilot", cfg.sha256, None)
+
+    seed(0, 100, 18)          # most recent completed week: 18%
+    seed(1, 100, 19)          # the one before: 19%
+    mult, why = r.kill_switch_multiplier(as_of)
+    assert mult == 0.0 and store.kill_switch_level() == "stopped"
+
+    # one strong week is not enough to restart: the second-newest week is still 18%
+    store.db.execute("DELETE FROM signals WHERE ticker LIKE 'H0-%'")
+    seed(0, 100, 40)
+    mult, why = r.kill_switch_multiplier(as_of)
+    assert mult == 0.0 and store.kill_switch_level() == "stopped"
+    assert any("held_at_stopped" in w for w in why)
+
+    # two weeks above the stop threshold: stopped -> halved, not straight to full
+    store.db.execute("DELETE FROM signals WHERE ticker LIKE 'H1-%'")
+    seed(1, 100, 41)
+    mult, why = r.kill_switch_multiplier(as_of)
+    assert mult == 0.5 and store.kill_switch_level() == "halved"
+
+    # and only then, two weeks above the halve threshold: halved -> full
+    mult, why = r.kill_switch_multiplier(as_of)
+    assert mult == 1.0 and store.kill_switch_level() == "full"
+
+
+def test_kill_switch_holds_level_on_a_mixed_fortnight(cfg, store):
+    r = micro(cfg, store)
+    store.set_kill_switch_level("halved", "seeded by test")
+
+    def seed(week: int, n: int, sleeping: int) -> None:
+        base = block_start(cfg, week, T)
+        for i in range(n):
+            cheap = i < sleeping
+            store.record_signal(
+                signal(ticker=f"M{week}-{i}", fire=base + dt.timedelta(minutes=i),
+                       sleeping=cheap, cost=40.0 if cheap else 92.0, tradeable=cheap,
+                       blocked=() if cheap else ("entry_cost_92c_>=_85c",)),
+                "micro_pilot", cfg.sha256, None)
+
+    seed(0, 100, 30)          # above the halve threshold
+    seed(1, 100, 22)          # below it -- neither two-below nor two-above
+    mult, _why = r.kill_switch_multiplier(T)
+    assert mult == 0.5 and store.kill_switch_level() == "halved"
+
+
+def test_kill_switch_weeks_are_anchored_blocks_not_trailing_windows(cfg, store):
+    """The recovered baseline used fixed 7-day blocks from 2026-06-27. Fires in the
+    in-progress block must not count -- a partial week is not a week."""
+    as_of = T
+    base = block_start(cfg, 0, as_of)
+    assert (base.date() - cfg.kill_switch.week_anchor).days % 7 == 0
+    for i in range(10):                     # current, incomplete block
+        store.record_signal(signal(ticker=f"C-{i}", fire=as_of - dt.timedelta(minutes=i),
+                                   sleeping=True, cost=40.0),
+                            "micro_pilot", cfg.sha256, None)
+    fr = weekly_sleeping_fractions(store, as_of, 2, modes=("micro_pilot",),
+                                   anchor=cfg.kill_switch.week_anchor)
+    assert fr == [None, None]

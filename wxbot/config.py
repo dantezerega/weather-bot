@@ -7,7 +7,9 @@ it is used instead and the two parsers are cross-checked in tests/test_config.py
 """
 from __future__ import annotations
 
+import datetime as dt
 import os
+import zoneinfo
 from dataclasses import dataclass
 from typing import Any
 
@@ -131,7 +133,9 @@ class KillSwitchConfig:
     halve_size_below: float
     stop_trading_below: float
     consecutive_weeks: int
+    restore_consecutive_weeks: int
     baseline_weekly: tuple[float, ...]
+    week_anchor: dt.date
 
 
 @dataclass(frozen=True)
@@ -160,11 +164,33 @@ class Config:
     def station_to_series(self) -> dict[str, str]:
         return {sta: series for series, (sta, _tz) in self.cities.items()}
 
+    @property
+    def station_tz(self) -> dict[str, str]:
+        return {sta: tz for _series, (sta, tz) in self.cities.items()}
+
+    def city_day(self, station: str, when: dt.datetime) -> str:
+        """The calendar day Kalshi settles this city's market on."""
+        mode = self.get("boundaries", "city_day_tz", default="local")
+        if mode != "local":
+            zone = zoneinfo.ZoneInfo(mode)
+        else:
+            tz = self.station_tz.get(station)
+            if tz is None:
+                raise KeyError(f"no timezone configured for station {station!r}")
+            zone = zoneinfo.ZoneInfo(tz)
+        return when.astimezone(zone).date().isoformat()
+
+    def portfolio_day(self, when: dt.datetime) -> str:
+        """One clock for portfolio-wide daily limits across 20 cities."""
+        zone = zoneinfo.ZoneInfo(self.get("boundaries", "portfolio_day_tz"))
+        return when.astimezone(zone).date().isoformat()
+
 
 def load(path: str = "config.yaml") -> Config:
     path = os.path.abspath(os.path.expanduser(path))
     raw = load_yaml(path)
     s, r, k = raw["signal"], raw["risk"], raw["kill_switch"]
+    b = raw["boundaries"]
     mp = r["micro_pilot"]
     cfg = Config(
         path=path,
@@ -196,7 +222,10 @@ def load(path: str = "config.yaml") -> Config:
             halve_size_below=float(k["halve_size_below"]),
             stop_trading_below=float(k["stop_trading_below"]),
             consecutive_weeks=int(k["consecutive_weeks"]),
+            restore_consecutive_weeks=int(k.get("restore_consecutive_weeks",
+                                                k["consecutive_weeks"])),
             baseline_weekly=tuple(float(x) for x in k["baseline_weekly"]),
+            week_anchor=dt.date.fromisoformat(str(b["kill_switch_week_anchor"])),
         ),
         cities={series: (v[0], v[1]) for series, v in raw["cities"].items()},
     )
@@ -222,3 +251,10 @@ def validate(cfg: Config) -> None:
     for series, (sta, tz) in cfg.cities.items():
         if not sta or not tz:
             raise ValueError(f"city {series} missing station or tz")
+        try:
+            zoneinfo.ZoneInfo(tz)
+        except Exception as e:                                    # noqa: BLE001
+            raise ValueError(f"city {series} has an unusable timezone {tz!r}: {e}") from None
+    zoneinfo.ZoneInfo(cfg.get("boundaries", "portfolio_day_tz"))   # assert it resolves
+    if k.restore_consecutive_weeks < 1 or k.consecutive_weeks < 1:
+        raise ValueError("kill-switch week counts must be >= 1")

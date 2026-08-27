@@ -44,8 +44,19 @@ different rule watching a feed Kalshi already prices. Its fire log tests plumbin
 carries no information about whether the edge is being competed away."""
 
 
+def week_block(anchor: dt.date, day: dt.date) -> int:
+    """Index of the 7-day block containing `day`, counting from `anchor`.
+
+    The recovered baseline used fixed 7-day blocks from 2026-06-27, not trailing windows
+    from whenever someone looked. Trailing windows drift against the published series by
+    up to six days, which is most of a week's fires.
+    """
+    return (day - anchor).days // 7
+
+
 def weekly_sleeping_fractions(store: Store, as_of: dt.datetime, weeks: int,
-                              modes: tuple[str, ...] = TRADING_MODES) -> list[float | None]:
+                              modes: tuple[str, ...] = TRADING_MODES,
+                              anchor: dt.date | None = None) -> list[float | None]:
     """Sleeping-mode fraction per trailing week, newest first.
 
     PRECOMMIT: share of rule fires where the market has not yet repriced (entry cost < 85c)
@@ -68,10 +79,24 @@ def weekly_sleeping_fractions(store: Store, as_of: dt.datetime, weeks: int,
     different rule on a feed Kalshi already prices.
     """
     out: list[float | None] = []
-    for w in range(weeks):
-        end = as_of - dt.timedelta(days=7 * w)
-        start = end - dt.timedelta(days=7)
-        rows = store.fires_between(start, end, volume_ok_only=True, modes=modes)
+    if anchor is None:                       # trailing windows, only for ad-hoc queries
+        for w in range(weeks):
+            end = as_of - dt.timedelta(days=7 * w)
+            start = end - dt.timedelta(days=7)
+            rows = store.fires_between(start, end, volume_ok_only=True, modes=modes)
+            out.append(None if not rows else sum(int(r["sleeping"]) for r in rows) / len(rows))
+        return out
+
+    current = week_block(anchor, as_of.date())
+    for w in range(weeks):                   # last N COMPLETED blocks, newest first
+        idx = current - 1 - w
+        if idx < 0:
+            out.append(None)
+            continue
+        start = dt.datetime.combine(anchor + dt.timedelta(days=7 * idx), dt.time(),
+                                    tzinfo=dt.UTC)
+        rows = store.fires_between(start, start + dt.timedelta(days=7),
+                                   volume_ok_only=True, modes=modes)
         out.append(None if not rows else sum(int(r["sleeping"]) for r in rows) / len(rows))
     return out
 
@@ -92,26 +117,60 @@ class RiskLayer:
         r = self.cfg.risk
         return r.micro_pilot_total_notional_usd if self.micro else r.per_day_notional_usd
 
-    def kill_switch_multiplier(self, as_of: dt.datetime) -> tuple[float, tuple[str, ...]]:
-        k = self.cfg.kill_switch
-        fr = weekly_sleeping_fractions(self.store, as_of, k.consecutive_weeks)
-        known = [f for f in fr if f is not None]
-        if len(known) < k.consecutive_weeks:
-            return 1.0, (f"kill_switch_insufficient_history({len(known)}w)",)
-        if all(f < k.stop_trading_below for f in known):
-            return 0.0, (f"KILL_SWITCH_STOP sleeping={[round(f,3) for f in known]} "
-                         f"< {k.stop_trading_below} for {k.consecutive_weeks}w",)
-        if all(f < k.halve_size_below for f in known):
-            return 0.5, (f"KILL_SWITCH_HALVE sleeping={[round(f,3) for f in known]} "
-                         f"< {k.halve_size_below} for {k.consecutive_weeks}w",)
-        return 1.0, ()
+    LEVEL_MULTIPLIER = {"full": 1.0, "halved": 0.5, "stopped": 0.0}
 
-    def worst_case_day_loss(self, day: str) -> float:
+    def kill_switch_multiplier(self, as_of: dt.datetime) -> tuple[float, tuple[str, ...]]:
+        """Cut fast, restore slow, and hold otherwise.
+
+        Two consecutive completed weeks below a threshold cut size; restoring takes
+        `restore_consecutive_weeks` weeks back above it, and only one step at a time
+        (stopped -> halved -> full). Anything in between holds the current level, which is
+        persisted: a dip of unknown cause should cost size immediately and give it back
+        only on evidence, and recomputing from scratch each call would silently restore
+        size the moment one good week landed.
+        """
+        k = self.cfg.kill_switch
+        level = self.store.kill_switch_level()
+        n = max(k.consecutive_weeks, k.restore_consecutive_weeks)
+        fr = weekly_sleeping_fractions(self.store, as_of, n, anchor=k.week_anchor)
+        cut = [f for f in fr[:k.consecutive_weeks] if f is not None]
+        restore = [f for f in fr[:k.restore_consecutive_weeks] if f is not None]
+
+        new, why = level, ""
+        if len(cut) == k.consecutive_weeks and all(f < k.stop_trading_below for f in cut):
+            new, why = "stopped", (f"KILL_SWITCH_STOP sleeping={[round(f, 3) for f in cut]} "
+                                   f"< {k.stop_trading_below} for {k.consecutive_weeks}w")
+        elif len(cut) == k.consecutive_weeks and all(f < k.halve_size_below for f in cut):
+            if level != "stopped":
+                new, why = "halved", (f"KILL_SWITCH_HALVE sleeping={[round(f, 3) for f in cut]} "
+                                      f"< {k.halve_size_below} for {k.consecutive_weeks}w")
+        elif len(restore) == k.restore_consecutive_weeks:
+            if level == "stopped" and all(f >= k.stop_trading_below for f in restore):
+                new, why = "halved", (f"KILL_SWITCH_RESTORE stopped->halved "
+                                      f"sleeping={[round(f, 3) for f in restore]}")
+            elif level == "halved" and all(f >= k.halve_size_below for f in restore):
+                new, why = "full", (f"KILL_SWITCH_RESTORE halved->full "
+                                    f"sleeping={[round(f, 3) for f in restore]}")
+
+        if new != level:
+            self.store.set_kill_switch_level(new, why)
+            level = new
+        reasons: list[str] = []
+        if why:
+            reasons.append(why)
+        elif level != "full":
+            reasons.append(f"kill_switch_held_at_{level} sleeping="
+                           f"{[None if f is None else round(f, 3) for f in fr]}")
+        if not cut and level == "full":
+            reasons.append("kill_switch_insufficient_history(0w)")
+        return self.LEVEL_MULTIPLIER[level], tuple(reasons)
+
+    def worst_case_day_loss(self, portfolio_day: str) -> float:
         """Phase 0 breaker input: capital committed today, which is the most that day can
         lose (binary contracts are worth 0 or 1). Replace with realised P&L once
         settlement ingestion lands in Phase 2 -- until then this is the conservative side."""
         modes = ("micro_pilot",) if self.micro else ("micro_pilot", "live")
-        return self.store.day_notional(day, modes)
+        return self.store.day_notional(portfolio_day, modes)
 
     # ------------------------------------------------------------------ gate
     def approve(self, sig: Signal, as_of: dt.datetime | None = None) -> RiskDecision:
@@ -136,13 +195,16 @@ class RiskLayer:
         if mult == 0.0:
             refuse.append("kill_switch_stop")
 
-        day = sig.signal_time.date().isoformat()
+        # Each daily limit names its own clock. The per-city cap counts in the city's
+        # local day (what Kalshi settles on); portfolio limits count in one exchange day.
+        city_day = self.cfg.city_day(sig.station, sig.fire_valid_time)
+        portfolio_day = self.cfg.portfolio_day(sig.signal_time)
         modes = ("micro_pilot",) if self.micro else ("micro_pilot", "live")
 
         contracts = int(self._per_fire_cap() * mult)
         reasons.append(f"per_fire_cap={self._per_fire_cap()}")
 
-        used_city = self.store.city_day_contracts(sig.station, day, modes)
+        used_city = self.store.city_day_contracts(sig.station, city_day, modes)
         room_city = r.per_city_day_contracts - used_city
         if room_city <= 0:
             refuse.append(f"city_day_cap {used_city}/{r.per_city_day_contracts}")
@@ -153,7 +215,7 @@ class RiskLayer:
             refuse.append("per_day_notional_usd_unset")
         else:
             spent = (self.store.lifetime_notional(modes) if self.micro
-                     else self.store.day_notional(day, modes))
+                     else self.store.day_notional(portfolio_day, modes))
             room_usd = cap - spent
             if room_usd <= 0:
                 refuse.append(f"notional_cap ${spent:,.2f}/${cap:,.2f}")
@@ -163,7 +225,7 @@ class RiskLayer:
                     reasons.append(f"notional_room ${room_usd:,.2f} -> {by_usd} contracts")
                 contracts = min(contracts, by_usd)
 
-        loss = self.worst_case_day_loss(day)
+        loss = self.worst_case_day_loss(portfolio_day)
         if loss >= r.daily_loss_breaker_usd:
             refuse.append(f"daily_loss_breaker ${loss:,.2f} >= ${r.daily_loss_breaker_usd:,.2f}")
 
@@ -176,6 +238,7 @@ class RiskLayer:
         if limit <= 0 or limit >= self.cfg.signal.entry_cost_max_cents:
             refuse.append(f"limit_price_{limit}c_outside_(0,{self.cfg.signal.entry_cost_max_cents:.0f})")
 
+        reasons.append(f"city_day={city_day} portfolio_day={portfolio_day}")
         if refuse:
             return RiskDecision(False, 0, 0, tuple(refuse + reasons), mult)
         return RiskDecision(True, contracts, limit, tuple(reasons), mult)

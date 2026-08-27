@@ -41,6 +41,7 @@ class OpLog:
             "threshold": sig.threshold, "confirmed_floor": sig.confirmed_floor,
             "metar_gap": sig.metar_gap, "tradeable": sig.tradeable,
             "fire_fetch_modelled": sig.fire_fetch_modelled,
+            "despike_window_s": sig.despike_window_s,
             "blocked_by": list(sig.blocked_by), "sleeping": sig.sleeping,
             "fire_valid_time": sig.fire_valid_time.isoformat(),
             "fire_fetch_time": sig.fire_fetch_time.isoformat(),

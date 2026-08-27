@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import datetime as dt
+import json
 import time
 
 from .config import Config
@@ -27,9 +28,10 @@ from .util import now_utc, utc
 
 class Harness:
     def __init__(self, cfg: Config, store: Store | None = None, oplog: OpLog | None = None,
-                 client: KalshiClient | None = None, feed=None) -> None:
+                 client: KalshiClient | None = None, feed=None, dry_run: bool = False) -> None:
         self.cfg = cfg
         self.mode = cfg.mode
+        self.dry_run = dry_run
         if self.mode == "replay":
             raise ValueError("replay mode is driven by wxbot/replay.py, not the live harness")
         self.store = store or Store(cfg.get("storage", "db_path", default="state/wxbot.sqlite3"))
@@ -207,7 +209,9 @@ class Harness:
             return
 
         self.store.record_intent(coid, signal_id, sig, decision.contracts,
-                                 decision.limit_cents, self.mode, sha, decision.rationale)
+                                 decision.limit_cents, self.mode, sha, decision.rationale,
+                                 city_day=self.cfg.city_day(sig.station, sig.fire_valid_time),
+                                 portfolio_day=self.cfg.portfolio_day(sig.signal_time))
         self.log.order("intent", coid, sig, decision.contracts, decision.limit_cents,
                        self.mode, sha, decision.rationale, lat, st.book)
 
@@ -218,6 +222,15 @@ class Harness:
 
     def send(self, coid: str, sig: Signal, decision, lat: LatencyStamps,
              st: MarketState) -> None:
+        if self.dry_run:
+            req = self.client.create_order(sig.ticker, sig.side, decision.contracts,
+                                           decision.limit_cents, coid, dry_run=True)["dry_run"]
+            self.store.update_order(coid, status="dry_run")
+            self.log.order("dry_run", coid, sig, decision.contracts, decision.limit_cents,
+                           self.mode, self.cfg.sha256, decision.rationale, lat, st.book,
+                           {"request": req})
+            print(json.dumps(req, indent=2, default=str), flush=True)
+            return
         sent = now_utc()
         self.store.update_order(coid, status="sent", order_sent_time=sent)
         try:
@@ -251,7 +264,8 @@ class Harness:
     def run(self, iterations: int | None = None) -> None:
         period = float(self.cfg.get("feeds", "poll_interval_s", default=30))
         self.log.note(f"start mode={self.mode} config={self.cfg.sha256[:12]} "
-                      f"feed={getattr(self.feed, 'name', '?')} trading={self.client.can_trade}")
+                      f"feed={getattr(self.feed, 'name', '?')} trading={self.client.can_trade}"
+                      + (" DRY RUN: requests are signed and then discarded" if self.dry_run else ""))
         if self.high_rate_source == "iem_metar":
             self.log.note("PLUMBING ONLY: the despike is running on hourly METARs, so "
                           "'3-of-10min' is 3 of the last 10 hourly observations -- a "

@@ -106,6 +106,24 @@ class KalshiClient:
                   "KALSHI-ACCESS-SIGNATURE": base64.b64encode(sig).decode()})
         return h
 
+    def build_request(self, method: str, path: str, params: dict | None = None,
+                      body: dict | None = None, reveal_signature: bool = False) -> dict:
+        """Construct and SIGN a request without sending it.
+
+        This is the dry run: everything the live path does, stopping at the socket. The
+        signature is truncated unless asked for -- it is derived from the private key, and
+        a log file is not where it belongs by default.
+        """
+        sign_path = urllib.parse.urlparse(self.base).path + path
+        headers = dict(self._headers(method, sign_path))
+        if not reveal_signature and "KALSHI-ACCESS-SIGNATURE" in headers:
+            sig = headers["KALSHI-ACCESS-SIGNATURE"]
+            headers["KALSHI-ACCESS-SIGNATURE"] = f"{sig[:12]}...({len(sig)} chars)"
+        qs = f"?{urllib.parse.urlencode(params)}" if params else ""
+        return {"method": method.upper(), "url": self.base + path + qs,
+                "signed_path": sign_path, "headers": headers, "body": body,
+                "signed": self._key is not None}
+
     def _request(self, method: str, path: str, params: dict | None = None,
                  body: dict | None = None) -> dict:
         """`path` is relative to the API root (e.g. "/markets").
@@ -163,7 +181,8 @@ class KalshiClient:
     # ---------------------------------------------------------------- trading
     def create_order(self, ticker: str, side: str, count: int, price_cents: int,
                      client_order_id: str, action: str = "buy",
-                     time_in_force: str = "immediate_or_cancel") -> dict:
+                     time_in_force: str = "immediate_or_cancel",
+                     dry_run: bool = False, reveal_signature: bool = False) -> dict:
         """Limit order at the touch, immediate-or-cancel by default. No chasing: if the
         touch moved, the opportunity is gone (spec: 'Do not build ... retry-until-filled').
 
@@ -174,6 +193,9 @@ class KalshiClient:
                 "type": "limit", "time_in_force": time_in_force,
                 "client_order_id": client_order_id,
                 ("yes_price" if side == "yes" else "no_price"): int(price_cents)}
+        if dry_run:
+            return {"dry_run": self.build_request("POST", "/portfolio/orders", body=body,
+                                                  reveal_signature=reveal_signature)}
         return self._request("POST", "/portfolio/orders", body=body)
 
     def cancel_order(self, order_id: str) -> dict:

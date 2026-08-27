@@ -1,5 +1,10 @@
 # Pre-commitments — set 2026-08-26, before any capital
 
+> **Corrections, recovered definitions and regeneration scripts follow in the
+> dated addendum at the end of this file (2026-08-27). This document is
+> append-only: nothing above the addendum has been edited, and some of it is
+> superseded there.**
+
 Written now because these will not be set honestly once there is money on them.
 
 ## Kill switch
@@ -75,3 +80,117 @@ only one that cannot change the decision to proceed. Deciding now, not by drift:
   but carries no 1-min ASOS -- checked, only metar/sao/maritime/raob), NOAAPort
   or Unidata IDD via LDM (free but needs a relay and a running LDM node), or
   asking IEM directly how they ingest theirs.
+
+
+---
+
+# ADDENDUM — 2026-08-27
+
+Append-only. The text above is the original pre-commitment, unedited. Everything below is
+a correction, a recovered definition, or a number that turned out not to be regenerable.
+
+**Rule adopted with this addendum:** PRECOMMIT is append-only, and every number in it must
+name the script that regenerates it. A number that exists only in prose is not a result.
+
+## A1. `volume > 2000` was a fire-time filter fed final settled volume  (bug #7)
+
+Every research fire path (`depth.py:42`, `exposure.py:29`, `oos.py:45`, `latency.py:31`,
+`hcdecide.py:29`) skipped markets on `volume_fp`, which on a settled market is the whole
+day's volume -- most of it traded after the fire, much of it caused by the repricing this
+strategy trades against.
+
+Measured by `tools/volume_lookahead.py` (weather-bot), which re-derives cumulative volume
+at each fire minute from 1-minute candles:
+
+- **Starting configuration: unchanged.** All 36 of its priced fires had already cleared
+  2,000 contracts at the fire minute. The "0 observed errors" record does not rest on a
+  filtered sample.
+- **Unfiltered rule: 13 of 453 trades removed** (2.9%), all winners, none added. Error rate
+  9.5% -> 9.8%. Net at a flat 500 contracts $73,050 -> $71,240. The lookahead was *diluting*
+  the edge, not inflating it: the 13 returned +39.3% against the set's +57%.
+
+Fixed in the bot: replay resolves the floor against fire-time volume
+(`feeds.replay.volume_at_fire`). The filter should eventually be a book-derived liquidity
+proxy, not a volume number; that waits on the order-book log.
+
+## A2. The kill-switch baseline series: definition recovered
+
+`26,32,31,29,27,27,32,30,29` appears only in the text above; no research script computes a
+weekly sleeping-mode fraction. `tools/sleeping_baseline.py` recomputes it under twelve
+candidate definitions. Exactly one reproduces it -- 7 of 9 weeks exact, total error 3 pts:
+
+> **share of fires on volume-qualifying markets, GAP FILTER IGNORED, still under 85c,
+> bucketed into fixed 7-day blocks from 2026-06-27.**
+
+Regenerated series: `tools/sleeping_baseline.json`.
+
+This matters for the tripwire, not just the record. Measured over the fires the *starting
+config actually trades* -- the gap-filtered population -- the same sample reads **22%**:
+below the 24% halve threshold, and below the 20% stop threshold in four of nine weeks. A
+bot measuring it that way would have halved size and then stopped within weeks of launch,
+with the edge intact, and the halving would have looked exactly like the decay the
+tripwire exists to catch.
+
+## A3. "38 trades / 60 days" is 35
+
+`sep.py:45` sets `metar_max = -999` when no METAR has published before the fire, making
+`metar_gap = -999 - threshold` ~= -1075, which passes `<= -4`. Three MSP fires ride in that
+way (`KXHIGHTMIN-26JUL08-T78`, `-26JUL31-T75`, `-26AUG04-T76`). `hcdecide.py:34` -- the
+script whose table this document quotes -- skips them. All three won, so 0 observed errors
+holds either way. The bot ships the 35-trade reading (`gap_filter_requires_metar: true`).
+
+## A4. Sizes are whole contracts
+
+The research fill model produced fractional sizes (a trade of 51.8 contracts). Floored:
+the 2c winner `KXHIGHPHIL-26AUG17-B87.5` nets +$49.91, not +$50.68; the starting config
+nets $2,654.28 across 35 trades, not $2,659.17.
+
+## A5. The statistical argument had no script; now it has one
+
+None of the statistics in "Starting configuration" above were computed by anything in the
+research repo -- `grep -l "logistic\|regress\|coef\|binom" *.py` returns nothing.
+`tools/gap_stats.py` regenerates them from the honest (fire-time-volume) fire set:
+
+| | this document | regenerated |
+|---|---|---|
+| logistic coef, loss on gap | +0.168 | +0.140 |
+| SE | 0.159 | 0.158 |
+| z | +1.06 | +0.89 |
+| p | 0.29 | 0.37 |
+| gap <= -4 subset | 0/38 | 0/32 |
+| zero-event upper 95% | 7.6% | 8.9% |
+| base rate | 10.1% | 9.8% |
+
+The conclusion is unchanged and slightly *weaker*: correctly signed, not significant. The
+filter is still not demonstrated to beat the unfiltered rule. Numbers differ because the
+fire set differs (fire-time volume, sentinel rows dropped, IEM revisions since August).
+
+## A6. Numbers above that still have no script
+
+Regenerable: ROC and peak capital (`hcdecide.py`, `exposure.py`), the latency/ROI curve
+(`latency.py`), depth percentiles (`depth.py`), the OOS city table and base rate
+(`oos.py`, `placebo2.py`), the fire sets and error records (weather-bot `replay.py`).
+
+Not regenerable by any script, and therefore to be treated as claims rather than results
+until one exists:
+
+- the scan adjustment "raw p=0.011 becomes ~0.07 after ~6 cutpoints"
+- the temporal-split p-values (0.084, 0.155)
+- "losers offered 27x more size than winners"
+- the quarterly extrapolations (~$39k, ~$4k) and the "$500 vs $2,400 peak capital" pairing
+- "Kalshi's own per-member limit is UNKNOWN" -- still unknown, still unasked
+
+One number named in the build spec, a "$8.50 median trade", was searched for across every
+sizing, cap and exit model and exists nowhere in the research record. It is deleted, not
+reconstructed.
+
+## A7. Boundaries the document never named, now pinned in config
+
+- **Per-city-day** counts the **city's local calendar day** (what Kalshi settles on). UTC
+  days break at 18:00 in Denver and 17:00 in Los Angeles -- mid-session -- which would have
+  handed a city a fresh 500-contract allowance on a summer evening.
+- **Portfolio-wide daily limits** count one exchange day, `America/New_York`.
+- **Kill-switch weeks** are fixed 7-day blocks from 2026-06-27, not trailing windows.
+- **Daily loss breaker** $700 (two full losses at a 65c entry, cap 500); **daily notional**
+  $1,500. Neither is in the original text. While the breaker is fed capital committed today
+  rather than realised P&L, $700 always binds before $1,500.

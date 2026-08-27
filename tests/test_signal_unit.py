@@ -168,3 +168,18 @@ def test_signal_timestamps_ordered(cfg):
     sig = evaluate(w, market(Strike("range", 88, 90)), cfg)
     assert sig.fire_valid_time <= sig.fire_fetch_time <= sig.signal_time
     assert 0.0 < sig.entry_cost_cents < 85.0
+
+
+def test_despike_window_span_is_reported(cfg):
+    """'3-of-10min' is ten SAMPLES in the frozen code. On a clean 1-minute feed that is
+    nine minutes of span; on a gappy one it is not, and the log has to show which."""
+    vals = [85] * 10 + [92] * 3
+    cold = obs([85], source="iem_metar", start=T0 - dt.timedelta(minutes=30))
+    w = ObsWindow("MIA", T0 + dt.timedelta(hours=6), obs(vals), cold)
+    sig = evaluate(w, market(Strike("range", 88, 90)), cfg)
+    assert sig.despike_window_s == 9 * 60          # ten samples, one minute apart
+
+    gappy = list(obs(vals[:10])) + list(obs(vals[10:], start=T0 + dt.timedelta(hours=3)))
+    w2 = ObsWindow("MIA", T0 + dt.timedelta(hours=6), tuple(gappy), cold)
+    sig2 = evaluate(w2, market(Strike("range", 88, 90)), cfg)
+    assert sig2.despike_window_s > 2 * 3600        # same rule, a very different ten minutes

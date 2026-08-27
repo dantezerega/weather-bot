@@ -97,9 +97,12 @@ def evaluate(obs: ObsWindow, market: MarketState, cfg: Config) -> Signal | None:
 
     fire: Obs | None = None
     fire_floor = 0.0
-    for o, run in zip(obs.high_rate, floors):
+    window_s: float | None = None
+    for i, (o, run) in enumerate(zip(obs.high_rate, floors)):
         if dead_by(market.strike, run - s.haircut_f):
             fire, fire_floor = o, run - s.haircut_f
+            first = obs.high_rate[max(0, i - s.despike_m + 1)]
+            window_s = (o.valid_time - first.valid_time).total_seconds()
             break
     if fire is None:
         return None
@@ -136,6 +139,7 @@ def evaluate(obs: ObsWindow, market: MarketState, cfg: Config) -> Signal | None:
         market_quote_time=market.quote_time,
         metar_gap=gap,
         fire_fetch_modelled=fire.modelled_fetch_time,
+        despike_window_s=window_s,
         tradeable=not blocked,
         blocked_by=tuple(blocked),
         sleeping=cost < s.entry_cost_max_cents,

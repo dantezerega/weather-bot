@@ -148,6 +148,13 @@ class Signal:
     blocked_by: tuple[str, ...] = ()
     sleeping: bool = False         # entry cost < ceiling at fire time (kill-switch numerator)
     fire_fetch_modelled: bool = False   # firing obs carried a modelled, not measured, fetch_time
+    despike_window_s: float | None = None
+    """Wall-clock span of the despike window that fired, in seconds.
+
+    PRECOMMIT says "3-of-10min"; the frozen code (despike.py:confirmed_run) counts ten
+    *samples*. On a gapless 1-minute feed those agree. On a feed with holes, or on hourly
+    METARs, ten samples can span hours -- the document and the code then mean different
+    things, and only this field makes that visible in the log."""
 
     def __post_init__(self) -> None:
         for f in ("fire_valid_time", "fire_fetch_time", "signal_time", "market_quote_time"):
