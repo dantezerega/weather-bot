@@ -51,11 +51,13 @@ def main() -> int:
     ap.add_argument("--ticker", required=True, help="a market you do not care about")
     ap.add_argument("--price", type=int, default=1, help="limit price in cents, far from the touch")
     ap.add_argument("--config", default="config.yaml")
+    ap.add_argument("--demo", action="store_true",
+                    help="run against the demo exchange with demo credentials")
     a = ap.parse_args()
 
     cfg = cfgmod.load(a.config)
     try:
-        client = KalshiClient.from_config(cfg, trading=True)
+        client = KalshiClient.from_config(cfg, trading=True, demo=a.demo)
     except KalshiError as e:
         print(f"cannot start: {e}", file=sys.stderr)
         print("set KALSHI_KEY_ID and KALSHI_PRIVATE_KEY_PATH, then re-run.", file=sys.stderr)
@@ -63,6 +65,7 @@ def main() -> int:
     kid = client.key_id or ""
     print(f"key id  : {kid[:8]}...{kid[-4:]}  (truncated; full value lives in ~/.kalshi/env)")
     print(f"base    : {client.base}")
+    print(f"exchange: {'DEMO (no real money)' if client.demo else 'PRODUCTION (real money)'}")
     print(f"ticker  : {a.ticker}   price: {a.price}c   count: 1")
 
     pause("STEP 1  signed read: GET /portfolio/balance")
@@ -133,7 +136,8 @@ def main() -> int:
 The journal row survives the kill because state is SQLite with synchronous=FULL, not
 memory. That is the claim being tested.
 """)
-    store = Store(cfg.get("storage", "db_path", default="state/wxbot.sqlite3"))
+    store = Store(cfg.get("storage", "demo_db_path" if a.demo else "db_path",
+                          default="state/wxbot.sqlite3"))
     print(f"journal: {store.path}   orders recorded: {len(store.export_orders())}")
     return 0
 

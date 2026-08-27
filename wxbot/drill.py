@@ -168,7 +168,9 @@ class ExecutionDrill:
         return out
 
     def run(self, cycles: int | None = None) -> None:
-        self.log.note(f"execution drill start: {self.per_cycle}/cycle every "
+        self.log.note(f"execution drill start on "
+                      f"{'DEMO' if self.client.demo else 'PRODUCTION'}: "
+                      f"{self.per_cycle}/cycle every "
                       f"{self.cycle_s:.0f}s, {self.contracts} contract(s) at most "
                       f"{self.max_price}c, cancel after {self.cancel_after:.0f}s"
                       + (" [DRY RUN]" if self.dry_run else ""))

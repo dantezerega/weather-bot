@@ -25,6 +25,19 @@ Credentials come from the environment, never from config and never from the repo
 source ~/.kalshi/env        # KALSHI_KEY_ID, KALSHI_PRIVATE_KEY_PATH
 ```
 
+Demo is a separate exchange with a separate account, separate API keys and separate
+positions, so it has its own variables and its own journal:
+
+```bash
+source ~/.kalshi/demo-env   # KALSHI_DEMO_KEY_ID, KALSHI_DEMO_PRIVATE_KEY_PATH
+python3 run.py drill --demo
+python3 tools/signer_walkthrough.py --demo --ticker <demo market>
+```
+
+`--demo` refuses to fall back to production credentials when the demo ones are missing, and
+writes to `state/wxbot-demo.sqlite3` — a demo fill must never count toward a production
+position, a notional cap, or the error tripwire.
+
 `~/.kalshi/env` is mode 600 in a 700 directory, outside every repo. The key ID is recorded
 there; `KALSHI_PRIVATE_KEY_PATH` must point at the RSA private key downloaded when the API
 key was created. Nothing in this repository, its logs, or its order journal contains either

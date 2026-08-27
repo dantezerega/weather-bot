@@ -65,6 +65,7 @@ class KalshiClient:
         self.timeout = timeout
         self.limiter = RateLimiter(requests_per_second)
         self.retries_429 = retries_429
+        self.demo = "demo" in self.base
         self.key_id = key_id
         self._key = None
         if key_id and private_key_path:
@@ -73,16 +74,32 @@ class KalshiClient:
                 self._key = serialization.load_pem_private_key(f.read(), password=None)
 
     @classmethod
-    def from_config(cls, cfg, trading: bool = False) -> "KalshiClient":
-        base = cfg.get("kalshi", "base_url", default=DEFAULT_BASE)
+    def from_config(cls, cfg, trading: bool = False, demo: bool = False) -> "KalshiClient":
+        """Build a client for one exchange. Demo and production never share credentials.
+
+        Demo is a different exchange with a different account behind it. Falling back to
+        production credentials because the demo ones are missing would send real orders
+        while every log line said "demo", so this refuses instead.
+        """
         rps = float(cfg.get("kalshi", "requests_per_second", default=8.0))
-        kid = os.environ.get(cfg.get("kalshi", "key_id_env", default="KALSHI_KEY_ID"))
-        pkp = os.environ.get(cfg.get("kalshi", "private_key_path_env",
-                                     default="KALSHI_PRIVATE_KEY_PATH"))
+        if demo:
+            base = cfg.get("kalshi", "demo_base_url")
+            id_env = cfg.get("kalshi", "demo_key_id_env", default="KALSHI_DEMO_KEY_ID")
+            key_env = cfg.get("kalshi", "demo_private_key_path_env",
+                              default="KALSHI_DEMO_PRIVATE_KEY_PATH")
+        else:
+            base = cfg.get("kalshi", "base_url", default=DEFAULT_BASE)
+            id_env = cfg.get("kalshi", "key_id_env", default="KALSHI_KEY_ID")
+            key_env = cfg.get("kalshi", "private_key_path_env", default="KALSHI_PRIVATE_KEY_PATH")
+        kid, pkp = os.environ.get(id_env), os.environ.get(key_env)
         if trading and not (kid and pkp):
-            raise KalshiError(0, "trading requested but KALSHI_KEY_ID / "
-                                 "KALSHI_PRIVATE_KEY_PATH are not both set")
-        return cls(base, kid, pkp, requests_per_second=rps)
+            where = "demo" if demo else "production"
+            raise KalshiError(0, f"trading requested against {where} but {id_env} / {key_env} "
+                                 f"are not both set (demo and production keys are separate; "
+                                 f"a demo key will not authenticate against production)")
+        c = cls(base, kid, pkp, requests_per_second=rps)
+        c.demo = demo
+        return c
 
     @property
     def can_trade(self) -> bool:

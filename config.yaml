@@ -173,9 +173,18 @@ kalshi:
   requests_per_second: 8           # NOT-IN-PRECOMMIT: Kalshi 429s a burst of reads
   key_id_env: "KALSHI_KEY_ID"
   private_key_path_env: "KALSHI_PRIVATE_KEY_PATH"
+  # Demo is a SEPARATE exchange with separate accounts, separate API keys and separate
+  # positions. Its credentials therefore live in separate environment variables and its
+  # journal in a separate database: a demo fill must never count toward a production
+  # position, notional cap, or the error tripwire. --demo refuses to fall back to
+  # production credentials, and production refuses to run with demo ones.
+  demo_base_url: "https://demo-api.kalshi.co/trade-api/v2"
+  demo_key_id_env: "KALSHI_DEMO_KEY_ID"
+  demo_private_key_path_env: "KALSHI_DEMO_PRIVATE_KEY_PATH"
 
 storage:
   db_path: "state/wxbot.sqlite3"
+  demo_db_path: "state/wxbot-demo.sqlite3"   # one journal per exchange, by construction
   log_dir: "logs"
 
 cities:

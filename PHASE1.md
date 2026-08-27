@@ -170,6 +170,18 @@ written down in PRECOMMIT A11 -- buy at or under 10% of the honest quarterly net
 largest cap the depth data supports -- so booklog (≈Sept 8) decides the money before the
 deadline (Sept 25), rather than the deadline deciding it.
 
+## Demo exchange
+
+`--demo` on `run.py` (paper, micro-pilot, drill, drill-stats, export-orders) and on the
+signer walkthrough. Demo is a different exchange with a different account behind it, so it
+gets different credential variables (`KALSHI_DEMO_*`) and a different journal
+(`state/wxbot-demo.sqlite3`). It refuses to fall back to production credentials: silently
+sending real orders while every log line says "demo" is the failure this prevents.
+
+Production auth is verified end to end (signed read, positions, reconciliation, orders --
+all clean). Demo auth needs a demo account and its own API key; the production key returns
+`authentication_error / NOT_FOUND` there, which is the expected answer, not a bug.
+
 ## Queued, blocked on wall-clock
 
 - `tools/adverse_selection.py` — re-asks "losers offered 27x more size than winners"

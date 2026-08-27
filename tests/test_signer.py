@@ -89,3 +89,45 @@ def test_no_side_is_priced_as_no_price(client):
     out = client.create_order("KXHIGHNY-26AUG27-T80", "no", 3, 61, "wx-test-2",
                               dry_run=True)["dry_run"]
     assert out["body"]["no_price"] == 61 and "yes_price" not in out["body"]
+
+
+# ------------------------------------------------------------------ demo separation
+
+def test_demo_and_production_never_share_credentials(cfg, monkeypatch, key_path):
+    """Demo is a different exchange with a different account. Falling back to production
+    credentials when the demo ones are missing would send real orders while every log line
+    said 'demo'."""
+    from wxbot.kalshi import KalshiClient, KalshiError
+
+    monkeypatch.setenv("KALSHI_KEY_ID", "prod-key")
+    monkeypatch.setenv("KALSHI_PRIVATE_KEY_PATH", key_path)
+    monkeypatch.delenv("KALSHI_DEMO_KEY_ID", raising=False)
+    monkeypatch.delenv("KALSHI_DEMO_PRIVATE_KEY_PATH", raising=False)
+
+    with pytest.raises(KalshiError) as e:
+        KalshiClient.from_config(cfg, trading=True, demo=True)
+    assert "KALSHI_DEMO_KEY_ID" in str(e.value)
+
+    prod = KalshiClient.from_config(cfg, trading=True, demo=False)
+    assert prod.key_id == "prod-key" and prod.demo is False
+
+    monkeypatch.setenv("KALSHI_DEMO_KEY_ID", "demo-key")
+    monkeypatch.setenv("KALSHI_DEMO_PRIVATE_KEY_PATH", key_path)
+    demo = KalshiClient.from_config(cfg, trading=True, demo=True)
+    assert demo.key_id == "demo-key" and demo.demo is True
+    assert "demo" in demo.base and demo.base != prod.base
+
+
+def test_demo_uses_a_separate_journal(cfg):
+    """A demo fill must never count toward a production position, a notional cap, or the
+    error tripwire. Separate database, by construction rather than by query filter."""
+    import run
+    assert run.db_path(cfg, demo=True) != run.db_path(cfg, demo=False)
+    assert "demo" in run.db_path(cfg, demo=True)
+
+
+def test_production_client_is_not_flagged_demo(cfg, monkeypatch, key_path):
+    from wxbot.kalshi import KalshiClient
+    monkeypatch.setenv("KALSHI_KEY_ID", "prod-key")
+    monkeypatch.setenv("KALSHI_PRIVATE_KEY_PATH", key_path)
+    assert KalshiClient.from_config(cfg, trading=True).demo is False

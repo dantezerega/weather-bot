@@ -28,17 +28,20 @@ from .util import now_utc, utc
 
 class Harness:
     def __init__(self, cfg: Config, store: Store | None = None, oplog: OpLog | None = None,
-                 client: KalshiClient | None = None, feed=None, dry_run: bool = False) -> None:
+                 client: KalshiClient | None = None, feed=None, dry_run: bool = False,
+                 demo: bool = False) -> None:
         self.cfg = cfg
         self.mode = cfg.mode
         self.dry_run = dry_run
+        self.demo = demo
         if self.mode == "replay":
             raise ValueError("replay mode is driven by wxbot/replay.py, not the live harness")
         self.store = store or Store(cfg.get("storage", "db_path", default="state/wxbot.sqlite3"))
         self.log = oplog or OpLog(cfg.get("storage", "log_dir", default="logs"))
         self.stations = tuple(sta for sta, _tz in cfg.cities.values())
         self.feed = feed or build_feed(cfg, self.stations)
-        self.client = client or KalshiClient.from_config(cfg, trading=(self.mode == "micro_pilot"))
+        self.client = client or KalshiClient.from_config(
+            cfg, trading=(self.mode == "micro_pilot" and not dry_run), demo=demo)
         self.risk = RiskLayer(cfg, self.store, self.mode, client=self.client)
         self.obs = ObsStore()
         self.high_rate_source = cfg.get("feeds", "high_rate_source", default="iem_1min")
@@ -296,7 +299,8 @@ class Harness:
             from .reconcile import reconcile_or_refuse
             reconcile_or_refuse(self.store, self.client, self.cfg, self.log)
         self.log.note(f"start mode={self.mode} config={self.cfg.sha256[:12]} "
-                      f"feed={getattr(self.feed, 'name', '?')} trading={self.client.can_trade}"
+                      f"feed={getattr(self.feed, 'name', '?')} trading={self.client.can_trade} "
+                      f"exchange={'DEMO' if self.client.demo else 'production'}"
                       + (" DRY RUN: requests are signed and then discarded" if self.dry_run else ""))
         if self.high_rate_source == "iem_metar":
             self.log.note("PLUMBING ONLY: the despike is running on hourly METARs, so "

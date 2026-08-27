@@ -23,6 +23,13 @@ from wxbot.pnl import Trade, totals
 from wxbot.store import Store
 
 
+def db_path(cfg, demo: bool) -> str:
+    """One journal per exchange. A demo fill must never count toward a production
+    position, a notional cap, or the error tripwire."""
+    key = "demo_db_path" if demo else "db_path"
+    return cfg.get("storage", key, default="state/wxbot.sqlite3")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -32,6 +39,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--iterations", type=int, default=None, help="sweeps before exiting")
     ap.add_argument("--dry-run", action="store_true",
                     help="micro-pilot: sign and construct every order, print it, send none")
+    ap.add_argument("--demo", action="store_true",
+                    help="run against Kalshi's demo exchange, with demo credentials and a "
+                         "separate journal (state/wxbot-demo.sqlite3)")
     ap.add_argument("--start", help="replay start date (YYYY-MM-DD)")
     ap.add_argument("--end", help="replay end date (YYYY-MM-DD)")
     ap.add_argument("--series", nargs="*", help="restrict replay to these series tickers")
@@ -45,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if a.command == "drill-stats":
-        store = Store(cfg.get("storage", "db_path", default="state/wxbot.sqlite3"))
+        store = Store(db_path(cfg, a.demo))
         print(json.dumps(store.drill_stats(), indent=2, default=str))
         return 0
 
@@ -55,10 +65,10 @@ def main(argv: list[str] | None = None) -> int:
             print("execution_drill.enabled is false in config; refusing to place orders.\n"
                   "Run with --dry-run to exercise construction only.", file=sys.stderr)
             return 2
-        store = Store(cfg.get("storage", "db_path", default="state/wxbot.sqlite3"))
+        store = Store(db_path(cfg, a.demo))
         log = OpLog(cfg.get("storage", "log_dir", default="logs"))
         try:
-            client = KalshiClient.from_config(cfg, trading=not a.dry_run)
+            client = KalshiClient.from_config(cfg, trading=not a.dry_run, demo=a.demo)
         except KalshiError as e:
             print(f"cannot start drill: {e}", file=sys.stderr)
             return 2
@@ -67,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if a.command == "export-orders":
-        store = Store(cfg.get("storage", "db_path", default="state/wxbot.sqlite3"))
+        store = Store(db_path(cfg, a.demo))
         json.dump(store.export_orders(), sys.stdout, indent=1, default=str)
         return 0
 
@@ -105,8 +115,9 @@ def main(argv: list[str] | None = None) -> int:
     mode = "paper" if a.command == "paper" else "micro_pilot"
     cfg = dataclasses.replace(cfg, mode=mode)
     try:
-        h = Harness(cfg, oplog=OpLog(cfg.get("storage", "log_dir", default="logs")),
-                    dry_run=a.dry_run)
+        h = Harness(cfg, store=Store(db_path(cfg, a.demo)),
+                    oplog=OpLog(cfg.get("storage", "log_dir", default="logs")),
+                    dry_run=a.dry_run, demo=a.demo)
     except KalshiError as e:
         print(f"cannot start {mode}: {e}", file=sys.stderr)
         return 2
